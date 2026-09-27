@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.request
+
+try:
+    import psycopg
+except ImportError:
+    psycopg = None
+
+from ai.events import BoundingBox, DetectionEvent, DetectionObject
+from ai.transport.http_delivery import deliver_pending
+from ai.transport.outbox import Outbox
+
+
+DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def pipeline_event() -> DetectionEvent:
+    return DetectionEvent(
+        detection_id="20990101_010101_000010",
+        timestamp="2099-01-01T01:01:01+00:00",
+        source="pipeline_integration_test",
+        camera="synthetic",
+        detections=(DetectionObject("person", 0.93, BoundingBox(10, 20, 30, 40)),),
+        person_count=1,
+        latitude=None,
+        longitude=None,
+        altitude=None,
+        evidence_image="temporary-fixture.jpg",
+    )
+
+
+@unittest.skipUnless(DATABASE_URL and psycopg, "requires TEST_DATABASE_URL and psycopg")
+class PerceptionToDatabasePipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.database = psycopg.connect(DATABASE_URL, autocommit=True)
+        self.database.execute("DELETE FROM detections WHERE detection_id = %s", (pipeline_event().detection_id,))
+        self.temp = tempfile.TemporaryDirectory()
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            self.port = candidate.getsockname()[1]
+        self.url = f"http://127.0.0.1:{self.port}/api/detections"
+        self.server = None
+
+    def tearDown(self):
+        if self.server is not None:
+            self.server.terminate()
+            try:
+                self.server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.server.kill()
+                self.server.wait(timeout=5)
+            if self.server.stdout is not None:
+                self.server.stdout.close()
+        self.database.execute("DELETE FROM detections WHERE detection_id = %s", (pipeline_event().detection_id,))
+        self.database.close()
+        self.temp.cleanup()
+
+    def start_backend(self):
+        environment = os.environ.copy()
+        environment.update({
+            "DATABASE_URL": DATABASE_URL,
+            "HOST": "127.0.0.1",
+            "PORT": str(self.port),
+        })
+        self.server = subprocess.Popen(
+            ["node", "backend/src/server.js"],
+            cwd=PROJECT_ROOT,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        health_url = f"http://127.0.0.1:{self.port}/api/health"
+        for _ in range(50):
+            if self.server.poll() is not None:
+                output = self.server.stdout.read()
+                self.fail(f"backend exited before readiness:\n{output}")
+            try:
+                with urllib.request.urlopen(health_url, timeout=0.2) as response:
+                    if response.status == 200:
+                        return
+            except OSError:
+                time.sleep(0.1)
+        self.fail("backend did not become ready")
+
+    def test_offline_retry_delivery_acknowledgement_and_database_idempotency(self):
+        event = pipeline_event()
+        first_outbox = Outbox(Path(self.temp.name) / "first.sqlite3")
+        self.assertTrue(first_outbox.enqueue(event))
+
+        failed_at = datetime.now(timezone.utc)
+        failed = deliver_pending(first_outbox, self.url, timeout=0.2, now=failed_at)
+        self.assertEqual((failed.attempted, failed.delivered, failed.failed), (1, 0, 1))
+        failed_state = first_outbox.state(event.detection_id)
+        self.assertIsNone(failed_state.delivered_at)
+        self.assertEqual(failed_state.attempts, 1)
+        self.assertEqual(first_outbox.pending(now=failed_at), [])
+
+        self.start_backend()
+        retried = deliver_pending(first_outbox, self.url, now=failed_at + timedelta(seconds=3))
+        self.assertEqual((retried.attempted, retried.delivered, retried.failed), (1, 1, 0))
+        self.assertIsNotNone(first_outbox.state(event.detection_id).delivered_at)
+
+        with self.database.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM detections WHERE detection_id = %s", (event.detection_id,))
+            self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.execute(
+                "SELECT count(*) FROM detection_objects o JOIN detections d ON d.id = o.detection_id WHERE d.detection_id = %s",
+                (event.detection_id,),
+            )
+            self.assertEqual(cursor.fetchone()[0], 1)
+
+        second_outbox = Outbox(Path(self.temp.name) / "second.sqlite3")
+        self.assertTrue(second_outbox.enqueue(event))
+        duplicate = deliver_pending(second_outbox, self.url)
+        self.assertEqual((duplicate.attempted, duplicate.delivered, duplicate.failed), (1, 1, 0))
+        self.assertIsNotNone(second_outbox.state(event.detection_id).delivered_at)
+        with self.database.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM detections WHERE detection_id = %s", (event.detection_id,))
+            self.assertEqual(cursor.fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

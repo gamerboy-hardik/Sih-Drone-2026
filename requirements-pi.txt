@@ -1,0 +1,4 @@
+# OpenCV should come from Raspberry Pi OS: sudo apt install python3-opencv
+numpy>=2.0,<3
+onnxruntime>=1.20,<2
+

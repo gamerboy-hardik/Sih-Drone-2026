@@ -1,0 +1,35 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Node / Next.js
+node_modules/
+.next/
+coverage/
+
+# Runtime data (keep directory placeholders only)
+logs/*.jsonl
+logs/*.sqlite3*
+logs/evidence/*
+!logs/.gitkeep
+!logs/evidence/.gitkeep
+
+# Models are restored separately and are not committed by default
+models/*.onnx
+!models/README.md
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+

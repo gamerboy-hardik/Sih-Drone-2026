@@ -1,0 +1,52 @@
+# Testing the Perception-to-Database Pipeline
+
+Run these commands in PowerShell from the `Disaster` project root.
+
+## One-time development setup
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+npm.cmd --prefix backend install
+```
+
+Start Docker Desktop, then start this project's isolated PostGIS service:
+
+```powershell
+docker compose up -d database
+```
+
+The initial migration in `database/migrations/001_initial.sql` is applied automatically when the named development volume is first initialized. The default host port is `55432`; the container still uses port `5432` internally.
+
+## All milestone tests
+
+```powershell
+$env:TEST_DATABASE_URL='postgresql://disaster:local-development-only@127.0.0.1:55432/disaster'
+.\.venv\Scripts\python.exe -W error::ResourceWarning -m unittest discover -s ai\tests -v
+npm.cmd --prefix backend test
+npm.cmd --prefix backend run test:integration
+```
+
+The Python suite includes the live outbox → Express → PostgreSQL test when `TEST_DATABASE_URL` is set. Without it, only that one integration test is skipped; camera hardware is never required.
+
+## Run the API with PostgreSQL
+
+```powershell
+$env:DATABASE_URL='postgresql://disaster:local-development-only@127.0.0.1:55432/disaster'
+npm.cmd --prefix backend start
+```
+
+In a separate PowerShell window, retry due events without starting the camera:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\deliver_outbox.py
+```
+
+## Stop the development service
+
+```powershell
+docker compose down
+```
+
+Do not add `-v` unless you intentionally want to delete the development database volume. None of these commands accesses physical disks, camera hardware, or flight hardware.
+
