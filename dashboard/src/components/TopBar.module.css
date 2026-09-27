@@ -1,0 +1,65 @@
+.topbar {
+  height: 64px;
+  background-color: #1a1c23;
+  border-bottom: 1px solid #2d3748;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  color: #fff;
+}
+
+.title h1 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: #e2e8f0;
+  margin: 0;
+}
+
+.info {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.time {
+  font-family: monospace;
+  color: #a0aec0;
+  font-size: 0.95rem;
+}
+
+.statusGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background-color: #2d3748;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.statusLabel {
+  color: #a0aec0;
+}
+
+.statusDot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.online {
+  background-color: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
+}
+
+.offline {
+  background-color: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
+}
+
+.checking {
+  background-color: #f59e0b;
+}

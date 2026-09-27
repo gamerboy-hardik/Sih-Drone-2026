@@ -54,6 +54,37 @@ class PostgresDetectionRepository {
     return result.rows[0] ?? null;
   }
   async health() { await this.pool.query("SELECT 1"); return true; }
+  
+  async getSummary() {
+    const result = await this.pool.query(`
+      SELECT 
+        (SELECT COUNT(*) FROM detections) as total_detections,
+        (SELECT COALESCE(SUM(person_count), 0) FROM detections) as people_detected,
+        (SELECT COUNT(*) FROM missions WHERE status = 'active') as active_missions,
+        (SELECT COUNT(*) FROM detections WHERE latitude IS NOT NULL) as detections_with_location,
+        (SELECT COUNT(*) FROM detections WHERE latitude IS NULL) as detections_without_location
+    `);
+    const latest = await this.pool.query(`
+      SELECT detection_id, observed_at as timestamp FROM detections ORDER BY observed_at DESC LIMIT 1
+    `);
+    return {
+      ...result.rows[0],
+      latest_detection: latest.rows[0] ?? null
+    };
+  }
+
+  async listMissions() {
+    const result = await this.pool.query(`SELECT id, name, status, started_at, ended_at, created_at FROM missions ORDER BY created_at DESC`);
+    return result.rows;
+  }
+
+  async listTelemetry(limit = 100) {
+    const result = await this.pool.query(`
+      SELECT id, mission_id, observed_at AS timestamp, source, latitude, longitude, altitude_m AS altitude, heading_deg, groundspeed_mps, payload
+      FROM telemetry ORDER BY observed_at DESC LIMIT $1
+    `, [limit]);
+    return result.rows;
+  }
 }
 
 module.exports = { PostgresDetectionRepository };

@@ -1,0 +1,78 @@
+.sidebar {
+  width: 250px;
+  background-color: #1a1c23;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  border-right: 1px solid #2d3748;
+}
+
+.logo {
+  padding: 24px 20px;
+  font-size: 1.1rem;
+  font-weight: 700;
+  letter-spacing: 1px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid #2d3748;
+}
+
+.logoIcon {
+  width: 12px;
+  height: 12px;
+  background-color: #ef4444;
+  border-radius: 50%;
+  box-shadow: 0 0 8px #ef4444;
+}
+
+.nav {
+  flex: 1;
+  padding: 20px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.navItem {
+  padding: 12px 24px;
+  color: #a0aec0;
+  text-decoration: none;
+  font-size: 0.95rem;
+  transition: all 0.2s ease;
+  border-left: 3px solid transparent;
+}
+
+.navItem:hover {
+  background-color: #2d3748;
+  color: #fff;
+}
+
+.navItem.active {
+  background-color: #2d3748;
+  color: #fff;
+  border-left-color: #3b82f6;
+  font-weight: 500;
+}
+
+.footer {
+  padding: 20px;
+  border-top: 1px solid #2d3748;
+  font-size: 0.85rem;
+  color: #718096;
+}
+
+.connectionStatus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.statusDot {
+  width: 8px;
+  height: 8px;
+  background-color: #718096;
+  border-radius: 50%;
+}

@@ -9,6 +9,20 @@ class MemoryDetectionRepository {
   async list(limit = 100) { return Array.from(this.items.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, limit); }
   async get(detectionId) { return this.items.get(detectionId) ?? null; }
   async health() { return true; }
+  
+  async getSummary() {
+    return {
+      total_detections: this.items.size,
+      people_detected: Array.from(this.items.values()).reduce((sum, d) => sum + d.person_count, 0),
+      active_missions: 0,
+      detections_with_location: Array.from(this.items.values()).filter(d => d.latitude !== null).length,
+      detections_without_location: Array.from(this.items.values()).filter(d => d.latitude === null).length,
+      latest_detection: Array.from(this.items.values()).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))[0] ?? null
+    };
+  }
+
+  async listMissions() { return []; }
+  async listTelemetry() { return []; }
 }
 
 module.exports = { MemoryDetectionRepository };
