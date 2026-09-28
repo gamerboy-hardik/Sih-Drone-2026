@@ -1,5 +1,48 @@
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://127.0.0.1:3000/api';
 
+export type VehicleSource = 'unavailable' | 'px4_sitl' | 'px4_hardware';
+
+export interface DetectionRecord {
+  detection_id: string;
+  timestamp: string;
+  source: string;
+  camera: string;
+  person_count: number;
+  latitude: number | null;
+  longitude: number | null;
+  evidence_image: string;
+  vehicle_source?: VehicleSource;
+}
+
+export interface DetectionObjectRecord {
+  type: string;
+  confidence: number;
+  bbox: { x: number; y: number; width: number; height: number };
+}
+
+export interface DetectionDetailRecord extends DetectionRecord {
+  altitude: number | null;
+  detections: DetectionObjectRecord[];
+}
+
+export interface VehicleTelemetryRecord {
+  id: string;
+  telemetry_id: string;
+  timestamp: string;
+  vehicle_source: VehicleSource;
+  connected: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  absolute_altitude_m: number | null;
+  relative_altitude_m: number | null;
+  heading_deg: number | null;
+  velocity_mps: number | null;
+  battery_percentage: number | null;
+  armed: boolean | null;
+  flight_mode: string | null;
+  gps_fix: string | null;
+}
+
 export async function fetchSummary() {
   try {
     const res = await fetch(`${API_BASE_URL}/summary`, { next: { revalidate: 1 } });
@@ -11,7 +54,7 @@ export async function fetchSummary() {
   }
 }
 
-export async function fetchDetections(limit = 100) {
+export async function fetchDetections(limit = 100): Promise<DetectionRecord[] | null> {
   try {
     const res = await fetch(`${API_BASE_URL}/detections?limit=${limit}`, { next: { revalidate: 1 } });
     if (!res.ok) throw new Error('Failed to fetch detections');
@@ -23,7 +66,7 @@ export async function fetchDetections(limit = 100) {
   }
 }
 
-export async function fetchDetection(id: string) {
+export async function fetchDetection(id: string): Promise<DetectionDetailRecord | { error: 'not_found' } | null> {
   try {
     const res = await fetch(`${API_BASE_URL}/detections/${id}`, { next: { revalidate: 1 } });
     if (!res.ok) {
@@ -49,7 +92,7 @@ export async function fetchMissions() {
   }
 }
 
-export async function fetchTelemetry(limit = 100) {
+export async function fetchTelemetry(limit = 100): Promise<VehicleTelemetryRecord[] | null> {
   try {
     const res = await fetch(`${API_BASE_URL}/telemetry?limit=${limit}`, { next: { revalidate: 1 } });
     if (!res.ok) throw new Error('Failed to fetch telemetry');

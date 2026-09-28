@@ -12,6 +12,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from ai.transport.http_delivery import deliver_evidence_pending, deliver_pending
 from ai.transport.outbox import Outbox
+from ai.telemetry.delivery import deliver_telemetry_pending
+from ai.telemetry.outbox import TelemetryOutbox
 
 
 def main() -> int:
@@ -25,13 +27,16 @@ def main() -> int:
     outbox = Outbox(args.outbox)
     summary = deliver_pending(outbox, args.url)
     evidence = deliver_evidence_pending(outbox, args.url)
+    telemetry = deliver_telemetry_pending(TelemetryOutbox(args.outbox), args.url)
     print(
         f"metadata_attempted={summary.attempted} "
         f"metadata_delivered={summary.delivered} metadata_failed={summary.failed} "
         f"evidence_attempted={evidence.attempted} "
-        f"evidence_delivered={evidence.delivered} evidence_failed={evidence.failed}"
+        f"evidence_delivered={evidence.delivered} evidence_failed={evidence.failed} "
+        f"telemetry_attempted={telemetry.attempted} "
+        f"telemetry_delivered={telemetry.delivered} telemetry_failed={telemetry.failed}"
     )
-    return 1 if summary.failed or evidence.failed else 0
+    return 1 if summary.failed or evidence.failed or telemetry.failed else 0
 
 
 if __name__ == "__main__":

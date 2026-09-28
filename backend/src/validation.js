@@ -1,6 +1,56 @@
 const DETECTION_ID = /^(?:[0-9]{8}_[0-9]{6}_[0-9]{6}|[0-9a-fA-F-]{36})$/;
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const finiteNumber = (value) => typeof value === "number" && Number.isFinite(value);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const VEHICLE_SOURCES = new Set(["unavailable", "px4_sitl", "px4_hardware"]);
+
+function validateOptionalNumber(value, name, errors, minimum, maximum) {
+  if (value === null || value === undefined) return null;
+  if (!finiteNumber(value) || (minimum !== undefined && value < minimum) || (maximum !== undefined && value > maximum)) {
+    errors.push(`${name} is out of range`);
+    return null;
+  }
+  return value;
+}
+
+function validateVehicleState(value, source, errors) {
+  if (value === null || value === undefined) return {};
+  if (!isObject(value)) { errors.push("vehicle_state must be an object or null"); return {}; }
+  if (value.vehicle_source !== undefined && value.vehicle_source !== source) errors.push("vehicle_state source must match vehicle_source");
+  if (value.connected !== undefined && typeof value.connected !== "boolean") errors.push("vehicle_state.connected must be boolean");
+  if (value.fresh !== undefined && typeof value.fresh !== "boolean") errors.push("vehicle_state.fresh must be boolean");
+  if (value.timestamp !== undefined && (typeof value.timestamp !== "string" || Number.isNaN(Date.parse(value.timestamp)))) {
+    errors.push("vehicle_state.timestamp must be ISO 8601");
+  }
+  const latitude = validateOptionalNumber(value.latitude, "vehicle_state.latitude", errors, -90, 90);
+  const longitude = validateOptionalNumber(value.longitude, "vehicle_state.longitude", errors, -180, 180);
+  if ((latitude === null) !== (longitude === null)) errors.push("vehicle_state latitude and longitude must both be null or present");
+  const numeric = {
+    absolute_altitude_m: validateOptionalNumber(value.absolute_altitude_m, "vehicle_state.absolute_altitude_m", errors),
+    relative_altitude_m: validateOptionalNumber(value.relative_altitude_m, "vehicle_state.relative_altitude_m", errors),
+    heading_deg: validateOptionalNumber(value.heading_deg, "vehicle_state.heading_deg", errors, 0, 360),
+    velocity_mps: validateOptionalNumber(value.velocity_mps, "vehicle_state.velocity_mps", errors, 0),
+    battery_percentage: validateOptionalNumber(value.battery_percentage, "vehicle_state.battery_percentage", errors, 0, 100),
+  };
+  if (value.armed !== null && value.armed !== undefined && typeof value.armed !== "boolean") errors.push("vehicle_state.armed must be boolean or null");
+  for (const field of ["flight_mode", "gps_fix"]) {
+    if (value[field] !== null && value[field] !== undefined && (typeof value[field] !== "string" || !value[field].trim() || value[field].length > 100)) {
+      errors.push(`vehicle_state.${field} must be a non-empty string up to 100 characters or null`);
+    }
+  }
+  return {
+    timestamp: value.timestamp ?? null,
+    connected: value.connected ?? false,
+    vehicle_source: source,
+    latitude,
+    longitude,
+    ...numeric,
+    armed: value.armed ?? null,
+    flight_mode: value.flight_mode ?? null,
+    gps_fix: value.gps_fix ?? null,
+    fresh: value.fresh ?? false,
+  };
+}
 
 function validateDetection(value) {
   const errors = [];
@@ -38,7 +88,56 @@ function validateDetection(value) {
   if (latitude !== null && (!finiteNumber(latitude) || latitude < -90 || latitude > 90)) errors.push("latitude must be between -90 and 90");
   if (longitude !== null && (!finiteNumber(longitude) || longitude < -180 || longitude > 180)) errors.push("longitude must be between -180 and 180");
   if (value.altitude !== null && value.altitude !== undefined && !finiteNumber(value.altitude)) errors.push("altitude must be a finite number or null");
-  return errors.length ? { success: false, errors } : { success: true, data: value };
+  const vehicleSource = value.vehicle_source ?? "unavailable";
+  if (!VEHICLE_SOURCES.has(vehicleSource)) errors.push("vehicle_source is unsupported");
+  const vehicleState = validateVehicleState(value.vehicle_state, vehicleSource, errors);
+  return errors.length ? { success: false, errors } : {
+    success: true,
+    data: { ...value, vehicle_source: vehicleSource, vehicle_state: vehicleState },
+  };
 }
 
-module.exports = { validateDetection };
+function validateTelemetry(value) {
+  const errors = [];
+  if (!isObject(value)) return { success: false, errors: ["body must be an object"] };
+  if (typeof value.telemetry_id !== "string" || !UUID.test(value.telemetry_id)) errors.push("telemetry_id must be a UUID");
+  if (typeof value.timestamp !== "string" || Number.isNaN(Date.parse(value.timestamp))) errors.push("timestamp must be ISO 8601");
+  if (!VEHICLE_SOURCES.has(value.vehicle_source)) errors.push("vehicle_source is unsupported");
+  if (typeof value.connected !== "boolean") errors.push("connected must be boolean");
+  const latitude = validateOptionalNumber(value.latitude, "latitude", errors, -90, 90);
+  const longitude = validateOptionalNumber(value.longitude, "longitude", errors, -180, 180);
+  if ((latitude === null) !== (longitude === null)) errors.push("latitude and longitude must both be null or both be present");
+  const optional = {
+    absolute_altitude_m: validateOptionalNumber(value.absolute_altitude_m, "absolute_altitude_m", errors),
+    relative_altitude_m: validateOptionalNumber(value.relative_altitude_m, "relative_altitude_m", errors),
+    heading_deg: validateOptionalNumber(value.heading_deg, "heading_deg", errors, 0, 360),
+    velocity_mps: validateOptionalNumber(value.velocity_mps, "velocity_mps", errors, 0),
+    battery_percentage: validateOptionalNumber(value.battery_percentage, "battery_percentage", errors, 0, 100),
+  };
+  for (const field of ["armed"]) {
+    if (value[field] !== null && value[field] !== undefined && typeof value[field] !== "boolean") errors.push(`${field} must be boolean or null`);
+  }
+  for (const field of ["flight_mode", "gps_fix"]) {
+    if (value[field] !== null && value[field] !== undefined && (typeof value[field] !== "string" || !value[field].trim() || value[field].length > 100)) {
+      errors.push(`${field} must be a non-empty string up to 100 characters or null`);
+    }
+  }
+  if (errors.length) return { success: false, errors };
+  return {
+    success: true,
+    data: {
+      telemetry_id: value.telemetry_id,
+      timestamp: value.timestamp,
+      vehicle_source: value.vehicle_source,
+      connected: value.connected,
+      latitude,
+      longitude,
+      ...optional,
+      armed: value.armed ?? null,
+      flight_mode: value.flight_mode ?? null,
+      gps_fix: value.gps_fix ?? null,
+    },
+  };
+}
+
+module.exports = { validateDetection, validateTelemetry };

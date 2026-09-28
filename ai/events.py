@@ -8,6 +8,11 @@ import json
 import re
 from typing import Any
 
+try:
+    from .vehicle.state import VEHICLE_SOURCES
+except ImportError:  # Supports imports from directly executed ai scripts.
+    from vehicle.state import VEHICLE_SOURCES
+
 
 DETECTION_ID_RE = re.compile(r"^(?:[0-9]{8}_[0-9]{6}_[0-9]{6}|[0-9a-fA-F-]{36})$")
 
@@ -52,6 +57,8 @@ class DetectionEvent:
     longitude: float | None
     altitude: float | None
     evidence_image: str
+    vehicle_source: str = "unavailable"
+    vehicle_state: dict[str, Any] | None = None
 
     def validate(self) -> None:
         if not DETECTION_ID_RE.fullmatch(self.detection_id):
@@ -76,6 +83,10 @@ class DetectionEvent:
             raise ValueError("longitude must be between -180 and 180")
         if not self.evidence_image.strip():
             raise ValueError("evidence_image is required")
+        if self.vehicle_source not in VEHICLE_SOURCES:
+            raise ValueError("unsupported vehicle_source")
+        if self.vehicle_state is not None and not isinstance(self.vehicle_state, dict):
+            raise ValueError("vehicle_state must be an object or null")
 
     def to_dict(self) -> dict[str, Any]:
         self.validate()
@@ -107,6 +118,8 @@ class DetectionEvent:
             longitude=value.get("longitude"),
             altitude=value.get("altitude"),
             evidence_image=value["evidence_image"],
+            vehicle_source=value.get("vehicle_source", "unavailable"),
+            vehicle_state=value.get("vehicle_state"),
         )
         event.validate()
         return event

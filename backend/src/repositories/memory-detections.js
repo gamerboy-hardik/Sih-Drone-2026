@@ -1,5 +1,5 @@
 class MemoryDetectionRepository {
-  constructor() { this.items = new Map(); this.kind = "memory"; }
+  constructor() { this.items = new Map(); this.telemetry = new Map(); this.kind = "memory"; }
   async create(event) {
     if (this.items.has(event.detection_id)) return { created: false, detection: this.items.get(event.detection_id) };
     const detection = { ...event, created_at: new Date().toISOString() };
@@ -22,7 +22,15 @@ class MemoryDetectionRepository {
   }
 
   async listMissions() { return []; }
-  async listTelemetry() { return []; }
+  async listTelemetry(limit = 100) {
+    return Array.from(this.telemetry.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, limit);
+  }
+  async createTelemetry(event) {
+    if (this.telemetry.has(event.telemetry_id)) return { created: false };
+    this.telemetry.set(event.telemetry_id, { ...event, id: event.telemetry_id });
+    return { created: true };
+  }
+  async getLatestTelemetry() { return (await this.listTelemetry(1))[0] ?? null; }
 }
 
 module.exports = { MemoryDetectionRepository };

@@ -6,6 +6,8 @@ export default async function StatusPage() {
   const summary = await fetchSummary();
 
   const isOnline = status?.status === 'online';
+  const vehicle = status?.vehicle;
+  const isSimulation = vehicle?.vehicle_source === 'px4_sitl';
 
   return (
     <div className={styles.container}>
@@ -44,29 +46,32 @@ export default async function StatusPage() {
           </ul>
         </div>
 
-        <div style={{ backgroundColor: 'var(--bg-panel)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '24px' }}>
-          <h3>Hardware Status</h3>
+        <div style={{ backgroundColor: 'var(--bg-panel)', border: `1px solid ${isSimulation ? '#92400e' : 'var(--border-color)'}`, borderRadius: '8px', padding: '24px' }}>
+          <h3>Vehicle Subsystem</h3>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginBottom: '16px' }}>
-            The following physical components are currently unsupported or not connected.
+            Vehicle availability is independent of backend and detection health.
           </p>
           <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Hawkeye RGB Camera</span>
-              <span style={{ color: '#94a3b8' }}>Not connected</span>
+              <span>Provider source</span>
+              <span style={{ color: isSimulation ? '#fcd34d' : '#cbd5e1', fontWeight: 700 }}>
+                {isSimulation ? 'SIMULATION · PX4 SITL' : vehicle?.vehicle_source === 'px4_hardware' ? 'PX4 hardware' : 'Unavailable'}
+              </span>
             </li>
             <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>NEO-M8N GPS</span>
-              <span style={{ color: '#94a3b8' }}>Not connected</span>
+              <span>Vehicle link</span>
+              <span style={{ color: vehicle?.connected ? '#34d399' : '#94a3b8' }}>{vehicle?.connected ? 'Connected' : 'Disconnected'}</span>
             </li>
             <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Thermal Camera</span>
-              <span style={{ color: '#94a3b8' }}>Not configured</span>
+              <span>Last telemetry</span>
+              <span style={{ color: '#cbd5e1', fontFamily: 'monospace' }}>{vehicle?.timestamp ? new Date(vehicle.timestamp).toLocaleString() : 'Unavailable'}</span>
             </li>
             <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Pixhawk / Flight Controller</span>
-              <span style={{ color: '#94a3b8' }}>Not connected</span>
+              <span>Flight mode / armed</span>
+              <span style={{ color: '#cbd5e1' }}>{vehicle?.flight_mode ?? 'Unavailable'} / {vehicle?.armed === true ? 'Armed' : vehicle?.armed === false ? 'Disarmed' : 'Unavailable'}</span>
             </li>
           </ul>
+          {isSimulation && <p style={{ marginTop: '20px', marginBottom: 0, paddingTop: '16px', borderTop: '1px solid #78350f', color: '#fbbf24', fontSize: '.8rem' }}>Simulation telemetry is not physical flight validation.</p>}
         </div>
       </div>
     </div>

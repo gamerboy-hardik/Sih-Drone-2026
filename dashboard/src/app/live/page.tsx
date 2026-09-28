@@ -51,7 +51,7 @@ export default async function LiveOperationsPage() {
               <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)' }}>No alerts received.</div>
             ) : (
               <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
-                {detections.map((d: any) => (
+                {detections.map((d) => (
                   <li key={d.detection_id} style={{ padding: '16px', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>{new Date(d.timestamp).toLocaleTimeString()}</span>
@@ -69,7 +69,7 @@ export default async function LiveOperationsPage() {
                       View Detection {d.detection_id.split('-')[0]}...
                     </a>
                     <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                      Location: {d.latitude !== null ? `${d.latitude.toFixed(4)}, ${d.longitude.toFixed(4)}` : 'Unavailable'}
+                      Location: {d.latitude !== null && d.longitude !== null ? `${d.latitude.toFixed(4)}, ${d.longitude.toFixed(4)}` : 'Unavailable'}
                     </div>
                   </li>
                 ))}

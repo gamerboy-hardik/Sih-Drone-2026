@@ -1,5 +1,6 @@
 import cv2
 import onnxruntime as ort
+import atexit
 import json
 import os
 import time
@@ -8,12 +9,20 @@ from pathlib import Path
 
 try:
     from .detection.yolo11 import postprocess_person_detections, preprocess_image
+    from .detection.event_builder import build_detection_event
+    from .telemetry.outbox import TelemetryOutbox
+    from .telemetry.reporter import TelemetryReporter
     from .transport.http_delivery import deliver_evidence_pending, deliver_pending
     from .transport.outbox import Outbox
+    from .vehicle.provider import create_vehicle_provider
 except ImportError:  # Supports direct execution: python ai/person_detection.py
     from detection.yolo11 import postprocess_person_detections, preprocess_image
+    from detection.event_builder import build_detection_event
+    from telemetry.outbox import TelemetryOutbox
+    from telemetry.reporter import TelemetryReporter
     from transport.http_delivery import deliver_evidence_pending, deliver_pending
     from transport.outbox import Outbox
+    from vehicle.provider import create_vehicle_provider
 
 # Project paths
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -25,6 +34,8 @@ OUTBOX_FILE = str(BASE_DIR / "logs" / "outbox.sqlite3")
 
 CAMERA = os.environ.get("CAMERA_DEVICE") or "/dev/video0"
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:3000/api/detections")
+VEHICLE_STATE_MAX_AGE_SECONDS = float(os.environ.get("VEHICLE_STATE_MAX_AGE_SECONDS", "10"))
+TELEMETRY_INTERVAL_SECONDS = float(os.environ.get("TELEMETRY_INTERVAL_SECONDS", "5"))
 INPUT_SIZE = 640
 CONFIDENCE_THRESHOLD = 0.40
 NMS_THRESHOLD = 0.45
@@ -60,6 +71,28 @@ if not camera.isOpened():
 print("Camera connected!")
 print("Detection logging enabled.")
 print("Press Q to quit.")
+
+vehicle_provider = create_vehicle_provider()
+vehicle_provider.start()
+telemetry_reporter = None
+if vehicle_provider.vehicle_source != "unavailable":
+    telemetry_reporter = TelemetryReporter(
+        vehicle_provider,
+        TelemetryOutbox(OUTBOX_FILE),
+        BACKEND_URL,
+        interval_seconds=TELEMETRY_INTERVAL_SECONDS,
+        state_max_age_seconds=VEHICLE_STATE_MAX_AGE_SECONDS,
+    )
+    telemetry_reporter.start()
+
+
+def stop_vehicle_services():
+    if telemetry_reporter is not None:
+        telemetry_reporter.stop()
+    vehicle_provider.stop()
+
+
+atexit.register(stop_vehicle_services)
 
 last_saved_time = 0
 SAVE_INTERVAL = 2.0
@@ -158,18 +191,15 @@ while True:
             frame
         )
 
-        event = {
-            "detection_id": detection_id,
-            "timestamp": timestamp,
-            "source": "hawkeye_rgb",
-            "camera": CAMERA,
-            "detections": detections,
-            "person_count": person_count,
-            "latitude": None,
-            "longitude": None,
-            "altitude": None,
-            "evidence_image": image_filename
-        }
+        event = build_detection_event(
+            detection_id=detection_id,
+            timestamp=timestamp,
+            camera=CAMERA,
+            detections=detections,
+            evidence_image=image_filename,
+            vehicle_state=vehicle_provider.snapshot(),
+            state_max_age_seconds=VEHICLE_STATE_MAX_AGE_SECONDS,
+        )
 
         with open(
             LOG_FILE,
@@ -220,3 +250,4 @@ while True:
 
 camera.release()
 cv2.destroyAllWindows()
+stop_vehicle_services()
