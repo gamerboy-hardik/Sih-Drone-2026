@@ -2,8 +2,8 @@ import { fetchDetection, getEvidenceUrl } from '../../../lib/api';
 import Link from 'next/link';
 import styles from './page.module.css';
 
-export default async function DetectionDetail({ params }: { params: { id: string } }) {
-  const { id } = params;
+export default async function DetectionDetail({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
   const detection = await fetchDetection(id);
 
   if (!detection) {
@@ -81,3 +81,4 @@ export default async function DetectionDetail({ params }: { params: { id: string
     </div>
   );
 }
+
