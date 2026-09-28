@@ -16,7 +16,7 @@ except ImportError:
     psycopg = None
 
 from ai.events import BoundingBox, DetectionEvent, DetectionObject
-from ai.transport.http_delivery import deliver_pending
+from ai.transport.http_delivery import deliver_evidence_pending, deliver_pending
 from ai.transport.outbox import Outbox
 
 
@@ -49,6 +49,9 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
             candidate.bind(("127.0.0.1", 0))
             self.port = candidate.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}/api/detections"
+        self.source_evidence = Path(self.temp.name) / "temporary-fixture.jpg"
+        self.source_evidence.write_bytes(bytes([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]))
+        self.backend_evidence_dir = Path(self.temp.name) / "backend-evidence"
         self.server = None
 
     def tearDown(self):
@@ -71,6 +74,7 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
             "DATABASE_URL": DATABASE_URL,
             "HOST": "127.0.0.1",
             "PORT": str(self.port),
+            "EVIDENCE_DIR": str(self.backend_evidence_dir),
         })
         self.server = subprocess.Popen(
             ["node", "backend/src/server.js"],
@@ -96,13 +100,14 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
     def test_offline_retry_delivery_acknowledgement_and_database_idempotency(self):
         event = pipeline_event()
         first_outbox = Outbox(Path(self.temp.name) / "first.sqlite3")
-        self.assertTrue(first_outbox.enqueue(event))
+        self.assertTrue(first_outbox.enqueue(event, evidence_path=self.source_evidence))
 
         failed_at = datetime.now(timezone.utc)
         failed = deliver_pending(first_outbox, self.url, timeout=0.2, now=failed_at)
         self.assertEqual((failed.attempted, failed.delivered, failed.failed), (1, 0, 1))
         failed_state = first_outbox.state(event.detection_id)
         self.assertIsNone(failed_state.delivered_at)
+        self.assertIsNone(failed_state.evidence_delivered_at)
         self.assertEqual(failed_state.attempts, 1)
         self.assertEqual(first_outbox.pending(now=failed_at), [])
 
@@ -110,6 +115,13 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
         retried = deliver_pending(first_outbox, self.url, now=failed_at + timedelta(seconds=3))
         self.assertEqual((retried.attempted, retried.delivered, retried.failed), (1, 1, 0))
         self.assertIsNotNone(first_outbox.state(event.detection_id).delivered_at)
+        evidence = deliver_evidence_pending(first_outbox, self.url)
+        self.assertEqual((evidence.attempted, evidence.delivered, evidence.failed), (1, 1, 0))
+        self.assertIsNotNone(first_outbox.state(event.detection_id).evidence_delivered_at)
+        self.assertEqual(
+            (self.backend_evidence_dir / event.evidence_image).read_bytes(),
+            self.source_evidence.read_bytes(),
+        )
 
         with self.database.cursor() as cursor:
             cursor.execute("SELECT count(*) FROM detections WHERE detection_id = %s", (event.detection_id,))
@@ -121,10 +133,16 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
             self.assertEqual(cursor.fetchone()[0], 1)
 
         second_outbox = Outbox(Path(self.temp.name) / "second.sqlite3")
-        self.assertTrue(second_outbox.enqueue(event))
+        self.assertTrue(second_outbox.enqueue(event, evidence_path=self.source_evidence))
         duplicate = deliver_pending(second_outbox, self.url)
         self.assertEqual((duplicate.attempted, duplicate.delivered, duplicate.failed), (1, 1, 0))
         self.assertIsNotNone(second_outbox.state(event.detection_id).delivered_at)
+        duplicate_evidence = deliver_evidence_pending(second_outbox, self.url)
+        self.assertEqual(
+            (duplicate_evidence.attempted, duplicate_evidence.delivered, duplicate_evidence.failed),
+            (1, 1, 0),
+        )
+        self.assertIsNotNone(second_outbox.state(event.detection_id).evidence_delivered_at)
         with self.database.cursor() as cursor:
             cursor.execute("SELECT count(*) FROM detections WHERE detection_id = %s", (event.detection_id,))
             self.assertEqual(cursor.fetchone()[0], 1)

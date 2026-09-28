@@ -8,6 +8,7 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 | YOLO11n ONNX inference | Yes | Proven script + reusable pre/post-processing | Synthetic regression tests | Historical only | Historical Hawkeye input | No | Re-test complete ONNX session on Pi after storage recovery |
 | Person post-processing/NMS | Yes | Reusable module preserving original math | Yes, deterministic synthetic outputs | Historical only | Historical only | No | Add Pi performance/real-frame verification |
 | Evidence JPEG capture | Yes | Proof of concept | No | Historical only | Historical only | No | Make writes atomic and retain event/evidence linkage |
+| Evidence transfer | Yes | Multipart PUT with independent SQLite retry state and SHA-256 idempotency | Yes, unit and live PostgreSQL pipeline | No | No | Synthetic JPEG fixtures only | Verify with one real Hawkeye detection on Pi |
 | Detection JSONL log | Yes | Proof of concept | 31 restored events validated | Historical only | Historical only | No | Integrate atomic persistence into capture loop |
 | Offline retry queue | Yes | SQLite outbox + HTTP worker | Yes, including live recovery lifecycle | No | No | No | Add process-crash durability stress tests |
 | Express health endpoint | Yes | App factory + repository health | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Keep in regression suite |
@@ -37,6 +38,16 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 - `backend/server.js`: minimal Express health and ingestion endpoints.
 
 No present file is evidence of a successful test on the freshly reflashed Pi.
+
+## Evidence-transfer verification — 2026-09-28
+
+- Backend unit tests: **11 passed, 0 failed, 0 skipped**.
+- Python tests with live database URL: **26 passed, 0 failed, 0 skipped**.
+- Existing PostgreSQL/PostGIS integration tests: **8 passed, 0 failed, 0 skipped**.
+- Verified successful multipart upload and existing evidence GET route, matching duplicate retry, conflicting duplicate rejection, path traversal rejection, MIME and JPEG-content validation, upload size limit, missing local evidence retention/backoff, automatic legacy-outbox schema migration, and the live SQLite → Express → PostgreSQL + evidence-directory lifecycle.
+- Backend dependency audit: **0 vulnerabilities**.
+- Restored runtime artifacts remained unchanged: **31 detection events and 31 evidence JPGs**.
+- No Raspberry Pi or real camera was exercised during this PC verification.
 
 ## Perception-to-database milestone verification — 2026-09-27
 

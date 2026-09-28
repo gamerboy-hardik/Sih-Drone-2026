@@ -8,11 +8,11 @@ from pathlib import Path
 
 try:
     from .detection.yolo11 import postprocess_person_detections, preprocess_image
-    from .transport.http_delivery import deliver_pending
+    from .transport.http_delivery import deliver_evidence_pending, deliver_pending
     from .transport.outbox import Outbox
 except ImportError:  # Supports direct execution: python ai/person_detection.py
     from detection.yolo11 import postprocess_person_detections, preprocess_image
-    from transport.http_delivery import deliver_pending
+    from transport.http_delivery import deliver_evidence_pending, deliver_pending
     from transport.outbox import Outbox
 
 # Project paths
@@ -180,12 +180,17 @@ while True:
                 json.dumps(event)
                 + "\n"
             )
-        outbox.enqueue(event)
+        outbox.enqueue(event, evidence_path=image_path)
         delivery = deliver_pending(outbox, BACKEND_URL)
+        evidence_delivery = deliver_evidence_pending(outbox, BACKEND_URL)
         if delivery.delivered:
             print(f"[API] Delivered {delivery.delivered} queued detection(s)")
         if delivery.failed:
             print(f"[API] {delivery.failed} detection(s) remain queued for retry")
+        if evidence_delivery.delivered:
+            print(f"[API] Delivered {evidence_delivery.delivered} evidence image(s)")
+        if evidence_delivery.failed:
+            print(f"[API] {evidence_delivery.failed} evidence image(s) remain queued for retry")
         print(
             f"[DETECTION] "
             f"{person_count} person(s) "

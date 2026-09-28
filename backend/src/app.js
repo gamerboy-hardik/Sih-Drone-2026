@@ -1,15 +1,27 @@
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
+const multer = require("multer");
 const { validateDetection } = require("./validation");
+const {
+  DEFAULT_MAX_EVIDENCE_BYTES,
+  createEvidenceUpload,
+  validateEvidenceFilename,
+} = require("./evidence");
 
-function createApp({ detectionRepository }) {
+function createApp({
+  detectionRepository,
+  evidenceDir: configuredEvidenceDir,
+  maxEvidenceBytes = DEFAULT_MAX_EVIDENCE_BYTES,
+}) {
   if (!detectionRepository) throw new Error("detectionRepository is required");
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
-    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, X-Evidence-SHA256");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
+    if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
   app.use(express.json({ limit: "1mb" }));
@@ -25,17 +37,18 @@ function createApp({ detectionRepository }) {
     } catch (error) { next(error); }
   });
 
-  const evidenceDir = path.resolve(__dirname, "../../logs/evidence");
+  const evidenceDir = path.resolve(configuredEvidenceDir ?? path.resolve(__dirname, "../../logs/evidence"));
+  app.put(
+    "/api/evidence/:filename",
+    ...createEvidenceUpload({ evidenceDir, maxBytes: maxEvidenceBytes }),
+  );
   app.get("/api/evidence/:filename", (request, response, next) => {
     try {
       const filename = request.params.filename;
-      if (!/^[a-zA-Z0-9_.-]+$/.test(filename) || filename.includes("..")) {
+      if (!validateEvidenceFilename(filename)) {
         return response.status(400).json({ error: "invalid_filename" });
       }
-      const safePath = path.join(evidenceDir, filename);
-      if (!safePath.startsWith(evidenceDir)) {
-        return response.status(403).json({ error: "forbidden" });
-      }
+      const safePath = path.resolve(evidenceDir, filename);
       if (!fs.existsSync(safePath)) {
         return response.status(404).json({ error: "evidence_not_found" });
       }
@@ -79,8 +92,16 @@ function createApp({ detectionRepository }) {
   });
 
   app.use((error, _request, response, _next) => {
+    if (error instanceof multer.MulterError) {
+      const status = error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+      const code = error.code === "LIMIT_FILE_SIZE" ? "evidence_too_large" : "invalid_multipart_upload";
+      return response.status(status).json({ error: code });
+    }
+    if (error.status && error.publicCode) {
+      return response.status(error.status).json({ error: error.publicCode });
+    }
     console.error(error);
-    response.status(500).json({ error: "internal_server_error" });
+    return response.status(500).json({ error: "internal_server_error" });
   });
   return app;
 }

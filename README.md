@@ -18,6 +18,8 @@ npm.cmd --prefix backend test
 
 See [docs/TESTING.md](docs/TESTING.md) for the exact live PostgreSQL/PostGIS and end-to-end pipeline commands. The project database uses host port `55432` by default to avoid colliding with other local PostgreSQL services.
 
+See [docs/EVIDENCE_TRANSFER.md](docs/EVIDENCE_TRANSFER.md) for the offline-safe JPG upload flow and exact Windows/Pi verification commands.
+
 The backend uses an in-memory repository only when `DATABASE_URL` is absent and prints a warning because that mode loses data on restart.
 
 ## Safety boundary
