@@ -10,7 +10,7 @@ export default async function DetectionDetail({ params }: { params: Promise<{ id
     return <div className={styles.errorState}>Failed to load detection.</div>;
   }
 
-  if (detection.error === 'not_found') {
+  if ('error' in detection) {
     return <div className={styles.errorState}>Detection not found.</div>;
   }
 
@@ -48,7 +48,7 @@ export default async function DetectionDetail({ params }: { params: Promise<{ id
           <h3 className={styles.mt4}>Detected Objects</h3>
           {detection.detections && detection.detections.length > 0 ? (
             <ul className={styles.objectList}>
-              {detection.detections.map((obj: any, idx: number) => (
+              {detection.detections.map((obj, idx: number) => (
                 <li key={idx} className={styles.objectItem}>
                   <span className={styles.objType}>{obj.type}</span>
                   <span className={styles.objConf}>{(obj.confidence * 100).toFixed(1)}%</span>

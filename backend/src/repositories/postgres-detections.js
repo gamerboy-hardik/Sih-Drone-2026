@@ -10,12 +10,14 @@ class PostgresDetectionRepository {
       await client.query("BEGIN");
       const inserted = await client.query(
         `INSERT INTO detections
-          (detection_id, mission_id, observed_at, source, camera, person_count, latitude, longitude, altitude_m, location, evidence_path)
+          (detection_id, mission_id, observed_at, source, camera, person_count, latitude, longitude, altitude_m, location, evidence_path,
+           vehicle_source, vehicle_state)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-           CASE WHEN $7::double precision IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($8, $7), 4326)::geography END, $10)
+           CASE WHEN $7::double precision IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($8, $7), 4326)::geography END, $10, $11, $12)
          ON CONFLICT (detection_id) DO NOTHING RETURNING id`,
         [event.detection_id, event.mission_id ?? null, event.timestamp, event.source, event.camera,
-          event.person_count, event.latitude ?? null, event.longitude ?? null, event.altitude ?? null, event.evidence_image],
+          event.person_count, event.latitude ?? null, event.longitude ?? null, event.altitude ?? null, event.evidence_image,
+          event.vehicle_source ?? "unavailable", event.vehicle_state ?? {}],
       );
       const created = inserted.rowCount === 1;
       if (created) {
@@ -38,14 +40,15 @@ class PostgresDetectionRepository {
   async list(limit = 100) {
     const result = await this.pool.query(
       `SELECT detection_id, observed_at AS timestamp, source, camera, person_count,
-              latitude, longitude, altitude_m AS altitude, evidence_path AS evidence_image, created_at
+              latitude, longitude, altitude_m AS altitude, evidence_path AS evidence_image, vehicle_source, vehicle_state, created_at
        FROM detections ORDER BY observed_at DESC LIMIT $1`, [limit]);
     return result.rows;
   }
   async get(detectionId) {
     const result = await this.pool.query(
       `SELECT d.detection_id, d.observed_at AS timestamp, d.source, d.camera, d.person_count,
-              d.latitude, d.longitude, d.altitude_m AS altitude, d.evidence_path AS evidence_image, d.created_at,
+              d.latitude, d.longitude, d.altitude_m AS altitude, d.evidence_path AS evidence_image,
+              d.vehicle_source, d.vehicle_state, d.created_at,
               COALESCE(json_agg(json_build_object('type', o.object_type, 'confidence', o.confidence,
                 'bbox', json_build_object('x', o.bbox_x, 'y', o.bbox_y, 'width', o.bbox_width, 'height', o.bbox_height)
               )) FILTER (WHERE o.id IS NOT NULL), '[]') AS detections
@@ -80,10 +83,34 @@ class PostgresDetectionRepository {
 
   async listTelemetry(limit = 100) {
     const result = await this.pool.query(`
-      SELECT id, mission_id, observed_at AS timestamp, source, latitude, longitude, altitude_m AS altitude, heading_deg, groundspeed_mps, payload
+      SELECT id, telemetry_id, mission_id, observed_at AS timestamp, source AS vehicle_source, connected,
+             latitude, longitude, altitude_m AS absolute_altitude_m, relative_altitude_m,
+             heading_deg, groundspeed_mps AS velocity_mps, battery_percentage, armed, flight_mode, gps_fix
       FROM telemetry ORDER BY observed_at DESC LIMIT $1
     `, [limit]);
     return result.rows;
+  }
+
+  async createTelemetry(event) {
+    const result = await this.pool.query(
+      `INSERT INTO telemetry
+        (telemetry_id, observed_at, source, connected, latitude, longitude, altitude_m,
+         relative_altitude_m, location, heading_deg, groundspeed_mps, battery_percentage, armed, flight_mode, gps_fix)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+         CASE WHEN $5::double precision IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint($6, $5), 4326)::geography END,
+         $9, $10, $11, $12, $13, $14)
+       ON CONFLICT (telemetry_id) DO NOTHING RETURNING id`,
+      [event.telemetry_id, event.timestamp, event.vehicle_source, event.connected,
+        event.latitude, event.longitude, event.absolute_altitude_m, event.relative_altitude_m,
+        event.heading_deg, event.velocity_mps, event.battery_percentage, event.armed,
+        event.flight_mode, event.gps_fix],
+    );
+    return { created: result.rowCount === 1 };
+  }
+
+  async getLatestTelemetry() {
+    const rows = await this.listTelemetry(1);
+    return rows[0] ?? null;
   }
 }
 

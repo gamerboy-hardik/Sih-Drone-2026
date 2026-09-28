@@ -1,6 +1,7 @@
 # Python
 venv/
 .venv/
+.venv-sitl/
 __pycache__/
 *.py[cod]
 .pytest_cache/

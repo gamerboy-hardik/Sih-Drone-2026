@@ -2,12 +2,40 @@ const assert = require("node:assert/strict");
 const { after, before, test } = require("node:test");
 const { Pool } = require("pg");
 const { PostgresDetectionRepository } = require("../src/repositories/postgres-detections");
+const telemetry = (overrides = {}) => ({
+  telemetry_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  timestamp: "2099-01-01T01:02:00Z",
+  vehicle_source: "px4_sitl",
+  connected: true,
+  latitude: 28.61,
+  longitude: 77.20,
+  absolute_altitude_m: 120,
+  relative_altitude_m: 15,
+  heading_deg: 90,
+  velocity_mps: 4.5,
+  battery_percentage: 80,
+  armed: false,
+  flight_mode: "HOLD",
+  gps_fix: "FIX_3D",
+  ...overrides,
+});
 
 const connectionString = process.env.TEST_DATABASE_URL;
 const integrationTest = connectionString ? test : test.skip;
 let pool;
 let repository;
 let missionId;
+const TEST_DETECTION_IDS = [
+  "20990101_010101_000001",
+  "20990101_010101_000002",
+  "20990101_010101_000003",
+];
+
+async function cleanupFixtures() {
+  await pool.query("DELETE FROM detections WHERE detection_id = ANY($1::text[])", [TEST_DETECTION_IDS]);
+  await pool.query("DELETE FROM telemetry WHERE telemetry_id = $1", [telemetry().telemetry_id]);
+  await pool.query("DELETE FROM missions WHERE name = $1", ["Integration mission"]);
+}
 
 const detection = (overrides = {}) => ({
   detection_id: "20990101_010101_000001",
@@ -27,12 +55,12 @@ before(async () => {
   if (!connectionString) return;
   pool = new Pool({ connectionString });
   repository = new PostgresDetectionRepository(connectionString);
-  await pool.query("TRUNCATE reports, incidents, telemetry, detection_objects, detections, missions CASCADE");
+  await cleanupFixtures();
 });
 
 after(async () => {
   if (!pool) return;
-  await pool.query("TRUNCATE reports, incidents, telemetry, detection_objects, detections, missions CASCADE");
+  await cleanupFixtures();
   await repository.pool.end();
   await pool.end();
 });
@@ -81,16 +109,20 @@ integrationTest("valid coordinates create a PostGIS geography point", async () =
     latitude: 28.6139,
     longitude: 77.2090,
     altitude: 123.5,
+    vehicle_source: "px4_sitl",
+    vehicle_state: { vehicle_source: "px4_sitl", connected: true, fresh: true },
   }));
   const result = await pool.query(
     `SELECT ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude,
-            ST_SRID(location::geometry) AS srid
+            ST_SRID(location::geometry) AS srid, vehicle_source, vehicle_state
      FROM detections WHERE detection_id = $1`,
     ["20990101_010101_000002"],
   );
   assert.equal(result.rows[0].latitude, 28.6139);
   assert.equal(result.rows[0].longitude, 77.209);
   assert.equal(result.rows[0].srid, 4326);
+  assert.equal(result.rows[0].vehicle_source, "px4_sitl");
+  assert.equal(result.rows[0].vehicle_state.fresh, true);
 });
 
 integrationTest("duplicate detection_id is idempotent", async () => {
@@ -101,21 +133,21 @@ integrationTest("duplicate detection_id is idempotent", async () => {
 });
 
 integrationTest("telemetry insertion and retrieval", async () => {
-  await pool.query(
-    `INSERT INTO telemetry
-      (mission_id, observed_at, source, latitude, longitude, altitude_m, location, heading_deg, groundspeed_mps, payload)
-     VALUES ($1, $2, $3, $4, $5, $6,
-       ST_SetSRID(ST_MakePoint($5, $4), 4326)::geography, $7, $8, $9)`,
-    [missionId, "2099-01-01T01:02:00Z", "simulated_integration_test", 28.61, 77.20, 120, 90, 4.5, { fix: true }],
-  );
+  const first = await repository.createTelemetry(telemetry());
+  const duplicate = await repository.createTelemetry(telemetry());
+  assert.equal(first.created, true);
+  assert.equal(duplicate.created, false);
   const result = await pool.query(
-    "SELECT source, altitude_m, payload, ST_Y(location::geometry) AS latitude FROM telemetry WHERE mission_id = $1",
-    [missionId],
+    "SELECT source, altitude_m, battery_percentage, ST_Y(location::geometry) AS latitude FROM telemetry WHERE telemetry_id = $1",
+    [telemetry().telemetry_id],
   );
   assert.equal(result.rows.length, 1);
-  assert.equal(result.rows[0].source, "simulated_integration_test");
+  assert.equal(result.rows[0].source, "px4_sitl");
   assert.equal(result.rows[0].latitude, 28.61);
-  assert.equal(result.rows[0].payload.fix, true);
+  assert.equal(result.rows[0].battery_percentage, 80);
+  const latest = await repository.getLatestTelemetry();
+  assert.equal(latest.vehicle_source, "px4_sitl");
+  assert.equal(latest.gps_fix, "FIX_3D");
 });
 
 integrationTest("invalid object write rolls back its parent detection", async () => {

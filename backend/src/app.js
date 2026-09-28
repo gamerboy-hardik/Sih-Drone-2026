@@ -2,7 +2,7 @@ const express = require("express");
 const path = require("path");
 const fs = require("fs");
 const multer = require("multer");
-const { validateDetection } = require("./validation");
+const { validateDetection, validateTelemetry } = require("./validation");
 const {
   DEFAULT_MAX_EVIDENCE_BYTES,
   createEvidenceUpload,
@@ -28,11 +28,19 @@ function createApp({
   app.get("/api/health", async (_request, response, next) => {
     try {
       await detectionRepository.health();
+      const vehicle = typeof detectionRepository.getLatestTelemetry === "function"
+        ? await detectionRepository.getLatestTelemetry()
+        : null;
       response.json({
         status: "online",
         service: "Disaster Drone Backend",
         storage: detectionRepository.kind ?? "unknown",
         database: detectionRepository.kind === "postgres" ? "online" : "not_configured",
+        vehicle: vehicle ?? {
+          connected: false,
+          vehicle_source: "unavailable",
+          timestamp: null,
+        },
       });
     } catch (error) { next(error); }
   });
@@ -89,6 +97,18 @@ function createApp({
     const parsed = Number.parseInt(request.query.limit ?? "100", 10);
     const limit = Number.isInteger(parsed) ? Math.min(Math.max(parsed, 1), 500) : 100;
     try { response.json({ telemetry: await detectionRepository.listTelemetry(limit) }); } catch (error) { next(error); }
+  });
+  app.post("/api/telemetry", async (request, response, next) => {
+    const result = validateTelemetry(request.body);
+    if (!result.success) return response.status(400).json({ error: "validation_failed", details: result.errors });
+    try {
+      const stored = await detectionRepository.createTelemetry(result.data);
+      return response.status(stored.created ? 201 : 200).json({
+        success: true,
+        duplicate: !stored.created,
+        telemetry_id: result.data.telemetry_id,
+      });
+    } catch (error) { return next(error); }
   });
 
   app.use((error, _request, response, _next) => {

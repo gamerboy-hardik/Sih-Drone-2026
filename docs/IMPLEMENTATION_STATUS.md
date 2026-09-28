@@ -13,16 +13,16 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 | Offline retry queue | Yes | SQLite outbox + HTTP worker | Yes, including live recovery lifecycle | No | No | No | Add process-crash durability stress tests |
 | Express health endpoint | Yes | App factory + repository health | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Keep in regression suite |
 | Detection ingestion API | Yes | Validated and idempotent | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Add authentication before remote deployment |
-| Missions API | No | No | No | No | No | No | Implement after database repository layer |
-| Telemetry API | No | No | No | No | No | No | Build endpoints after this milestone; database storage is tested |
-| Telemetry database storage | Yes | Schema | Yes, insert/retrieve integration test | No | No | Simulated test fixture only | Add repository/API layer later |
+| Missions API | Yes | Read endpoint | Backend regression tests | No | N/A | N/A | Add mutation/authentication only when required |
+| Telemetry API | Yes | Validated, idempotent POST + list/latest health | Unit + live PostgreSQL | No | No | Synthetic SITL-labeled fixtures | Validate against a running PX4 SITL instance |
+| Telemetry database storage | Yes | PostGIS + vehicle fields + unique telemetry ID | Live insert/retrieve/idempotency | No | No | Synthetic SITL-labeled fixtures | Add retention policy before long missions |
 | PostgreSQL | Yes | Repository + applied initial migration | Yes, PostgreSQL 17.5 container | No | No | No | Add migration version tracking before schema changes |
 | PostGIS | Yes | Geography schema and GiST indexes | Yes, PostGIS 3.5.2 spatial insert/query | No | No | Synthetic coordinates only | Add spatial query use cases later |
 | pgvector | No | Planned only | No | No | No | No | Defer until a demonstrated semantic-search use case |
-| PC simulator | No | No | No | No | No | No | Add deterministic event/telemetry simulator |
-| Next.js dashboard | No | No | No | No | No | No | Build after API/database contracts stabilize |
+| PC simulator | No | Vehicle adapter ready | Provider tests only | No | No | Source labeling tested | Run manual PX4 SITL validation in WSL2 |
+| Next.js dashboard | Yes | Telemetry/status/map simulation labeling | Production build/typecheck | No | No | Synthetic data presentation | Validate interactively with SITL |
 | NEO-M8N GPS | No | Interface planned | No | No | No | No | Keep coordinates nullable; add adapter abstraction |
-| Pixhawk/PX4/MAVLink | No | Planned only | No | No | No | No | Start with SITL only after milestone one |
+| Pixhawk/PX4/MAVLink | No | Read-only MAVSDK provider abstraction | Software tests; no live SITL yet | No | No | Provider/source fixtures only | Run documented PX4 SITL manual validation |
 | Thermal camera/fusion | No | Planned only | No | No | No | No | Define interfaces only when hardware is selected |
 | Autonomous navigation | No | Planned only | No | No | No | No | Defer until perception/data pipeline is reliable |
 | Report generation | No | Planned only | No | No | No | No | Defer until incident and mission data are stable |
@@ -38,6 +38,28 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 - `backend/server.js`: minimal Express health and ingestion endpoints.
 
 No present file is evidence of a successful test on the freshly reflashed Pi.
+
+## PX4 SITL software-layer verification — 2026-09-28
+
+- Added a default-off vehicle provider boundary, optional MAVSDK-gRPC adapter, freshness validation, reconnect design, and clean null behavior.
+- Added independent SQLite telemetry durability and idempotent backend/PostGIS ingestion without changing detection/evidence retry columns.
+- Simulation and hardware sources are explicit. Hawkeye remains `source=hawkeye_rgb`; attached SITL location is separately `vehicle_source=px4_sitl`.
+- Dashboard production build/typecheck passed with explicit simulation indicators on telemetry, status, and map views.
+- Python suite: **38 passed, 0 failed, 0 skipped**, including a live temporary telemetry-outbox → Express → PostgreSQL/PostGIS test.
+- Backend API suite: **15 passed, 0 failed, 0 skipped**. PostgreSQL/PostGIS suite: **8 passed, 0 failed, 0 skipped**.
+- Dashboard: ESLint passed and the Next.js 16.3.6 production build/typecheck generated all 11 routes.
+- Dependency audits: backend **0 vulnerabilities**; dashboard **0 vulnerabilities**.
+- MAVSDK dependency verification used `pip install --dry-run`: only `mavsdk-grpc`, `grpcio`, `protobuf`, and `typing-extensions` would be installed; no ML/CUDA packages were added.
+- Default no-PX4 provider start/snapshot/stop regression passed without importing or installing MAVSDK.
+- Automated fixtures are synthetic and source-labeled. No PX4 SITL process, Raspberry Pi, Pixhawk, GPS, motors, or real flight was exercised by these tests.
+- See `docs/PX4_SITL.md` for the required manual WSL2/SITL validation.
+
+## Manual PX4 SITL validation — 2026-09-29
+
+- User-validated end to end: Gazebo X500 → PX4 SITL → MAVLink UDP → `mavsdk-grpc` → telemetry outbox → Express → PostgreSQL/PostGIS → dashboard.
+- `/telemetry` and `/status` displayed the connected `px4_sitl` source explicitly as simulation.
+- The operations map now consumes the latest connected, fresh telemetry fix as a distinct aircraft position, labels SITL visibly, and fits the viewport across aircraft and detection coordinates.
+- This remains software-in-the-loop validation. No physical Pixhawk, physical GPS, motor output, or real flight is claimed.
 
 ## Evidence-transfer verification — 2026-09-28
 

@@ -25,6 +25,9 @@ $env:TEST_DATABASE_URL='postgresql://disaster:local-development-only@127.0.0.1:5
 .\.venv\Scripts\python.exe -W error::ResourceWarning -m unittest discover -s ai\tests -v
 npm.cmd --prefix backend test
 npm.cmd --prefix backend run test:integration
+npm.cmd --prefix dashboard run build
+npm.cmd --prefix backend audit --omit=dev
+npm.cmd --prefix dashboard audit
 ```
 
 The Python suite includes the live outbox → Express → PostgreSQL test when `TEST_DATABASE_URL` is set. Without it, only that one integration test is skipped; camera hardware is never required.
@@ -49,4 +52,10 @@ docker compose down
 ```
 
 Do not add `-v` unless you intentionally want to delete the development database volume. None of these commands accesses physical disks, camera hardware, or flight hardware.
+
+## Vehicle provider regression without PX4
+
+The normal Python suite creates the default provider, snapshots it, and shuts it down without importing MAVSDK or opening a vehicle connection. This is the automated no-PX4 regression boundary; the camera script itself is not launched on a PC that has no Hawkeye device.
+
+Optional live PX4 SITL steps are in [PX4_SITL.md](PX4_SITL.md). They are manual because this repository does not install PX4/Gazebo or alter OS-level simulation dependencies.
 

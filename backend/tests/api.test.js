@@ -17,6 +17,22 @@ const event = {
   detections: [{ type: "person", confidence: 0.8967, bbox: { x: 398, y: 239, width: 522, height: 480 } }],
   person_count: 1, latitude: null, longitude: null, altitude: null, evidence_image: "20260924_184932_946708.jpg",
 };
+const telemetry = {
+  telemetry_id: "11111111-1111-4111-8111-111111111111",
+  timestamp: "2026-09-28T10:00:00.000Z",
+  vehicle_source: "px4_sitl",
+  connected: true,
+  latitude: 47.3977,
+  longitude: 8.5456,
+  absolute_altitude_m: 488.2,
+  relative_altitude_m: 12.3,
+  heading_deg: 90,
+  velocity_mps: 4.5,
+  battery_percentage: 72,
+  armed: false,
+  flight_mode: "HOLD",
+  gps_fix: "FIX_3D",
+};
 
 before(async () => {
   evidenceDir = await fs.mkdtemp(path.join(os.tmpdir(), "disaster-evidence-"));
@@ -77,6 +93,55 @@ test("stored detection can be listed and retrieved", async () => {
   const retrieved = await fetch(`${baseUrl}/api/detections/${event.detection_id}`);
   assert.equal(retrieved.status, 200);
   assert.equal((await retrieved.json()).evidence_image, event.evidence_image);
+});
+
+test("telemetry ingestion preserves simulated source and is idempotent", async () => {
+  const options = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(telemetry) };
+  const first = await fetch(`${baseUrl}/api/telemetry`, options);
+  assert.equal(first.status, 201);
+  assert.equal((await first.json()).duplicate, false);
+  const retry = await fetch(`${baseUrl}/api/telemetry`, options);
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).duplicate, true);
+  const listed = await (await fetch(`${baseUrl}/api/telemetry?limit=1`)).json();
+  assert.equal(listed.telemetry[0].vehicle_source, "px4_sitl");
+  assert.equal(listed.telemetry[0].latitude, 47.3977);
+});
+
+test("health reports latest vehicle state without depending on it", async () => {
+  const body = await (await fetch(`${baseUrl}/api/health`)).json();
+  assert.equal(body.status, "online");
+  assert.equal(body.vehicle.vehicle_source, "px4_sitl");
+  assert.equal(body.vehicle.connected, true);
+});
+
+test("telemetry accepts null fields but rejects unsafe source and coordinates", async () => {
+  const nullable = { ...telemetry, telemetry_id: "22222222-2222-4222-8222-222222222222",
+    connected: false, latitude: null, longitude: null, absolute_altitude_m: null,
+    relative_altitude_m: null, heading_deg: null, velocity_mps: null,
+    battery_percentage: null, armed: null, flight_mode: null, gps_fix: null };
+  assert.equal((await fetch(`${baseUrl}/api/telemetry`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(nullable),
+  })).status, 201);
+  const invalid = { ...telemetry, telemetry_id: "33333333-3333-4333-8333-333333333333", vehicle_source: "pretend_real", latitude: 91 };
+  const response = await fetch(`${baseUrl}/api/telemetry`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(invalid),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.ok(body.details.some((detail) => detail.includes("vehicle_source")));
+  assert.ok(body.details.some((detail) => detail.includes("latitude")));
+});
+
+test("existing detection API remains compatible without vehicle fields", async () => {
+  const compatible = structuredClone(event);
+  compatible.detection_id = "20260924_184934_946708";
+  delete compatible.vehicle_source;
+  delete compatible.vehicle_state;
+  const response = await fetch(`${baseUrl}/api/detections`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(compatible),
+  });
+  assert.equal(response.status, 201);
 });
 
 test("evidence upload is stored and served through the existing GET route", async () => {

@@ -18,10 +18,15 @@ except ImportError:
 from ai.events import BoundingBox, DetectionEvent, DetectionObject
 from ai.transport.http_delivery import deliver_evidence_pending, deliver_pending
 from ai.transport.outbox import Outbox
+from ai.telemetry.delivery import deliver_telemetry_pending
+from ai.telemetry.event import TelemetryEvent
+from ai.telemetry.outbox import TelemetryOutbox
+from ai.vehicle.state import VehicleState
 
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+TELEMETRY_ID = "44444444-4444-4444-8444-444444444444"
 
 
 def pipeline_event() -> DetectionEvent:
@@ -44,6 +49,7 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
     def setUp(self):
         self.database = psycopg.connect(DATABASE_URL, autocommit=True)
         self.database.execute("DELETE FROM detections WHERE detection_id = %s", (pipeline_event().detection_id,))
+        self.database.execute("DELETE FROM telemetry WHERE telemetry_id = %s", (TELEMETRY_ID,))
         self.temp = tempfile.TemporaryDirectory()
         with socket.socket() as candidate:
             candidate.bind(("127.0.0.1", 0))
@@ -65,6 +71,7 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
             if self.server.stdout is not None:
                 self.server.stdout.close()
         self.database.execute("DELETE FROM detections WHERE detection_id = %s", (pipeline_event().detection_id,))
+        self.database.execute("DELETE FROM telemetry WHERE telemetry_id = %s", (TELEMETRY_ID,))
         self.database.close()
         self.temp.cleanup()
 
@@ -146,6 +153,40 @@ class PerceptionToDatabasePipelineTests(unittest.TestCase):
         with self.database.cursor() as cursor:
             cursor.execute("SELECT count(*) FROM detections WHERE detection_id = %s", (event.detection_id,))
             self.assertEqual(cursor.fetchone()[0], 1)
+
+    def test_vehicle_telemetry_outbox_to_postgis(self):
+        self.start_backend()
+        state = VehicleState(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            connected=True,
+            vehicle_source="px4_sitl",
+            latitude=47.3977,
+            longitude=8.5456,
+            absolute_altitude_m=488.1,
+            relative_altitude_m=10.2,
+            heading_deg=180,
+            velocity_mps=3.5,
+            battery_percentage=74,
+            armed=False,
+            flight_mode="HOLD",
+            gps_fix="FIX_3D",
+        )
+        generated = TelemetryEvent.from_state(state, max_age_seconds=10)
+        event = TelemetryEvent(**{**generated.__dict__, "telemetry_id": TELEMETRY_ID})
+        telemetry_outbox = TelemetryOutbox(Path(self.temp.name) / "telemetry.sqlite3")
+        self.assertTrue(telemetry_outbox.enqueue(event))
+        delivered = deliver_telemetry_pending(telemetry_outbox, self.url)
+        self.assertEqual((delivered.attempted, delivered.delivered, delivered.failed), (1, 1, 0))
+        self.assertTrue(telemetry_outbox.is_delivered(TELEMETRY_ID))
+
+        with self.database.cursor() as cursor:
+            cursor.execute(
+                """SELECT source, connected, ST_Y(location::geometry), ST_X(location::geometry), battery_percentage
+                   FROM telemetry WHERE telemetry_id = %s""",
+                (TELEMETRY_ID,),
+            )
+            row = cursor.fetchone()
+            self.assertEqual(row, ("px4_sitl", True, 47.3977, 8.5456, 74.0))
 
 
 if __name__ == "__main__":

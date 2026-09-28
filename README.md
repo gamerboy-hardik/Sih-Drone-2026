@@ -20,6 +20,8 @@ See [docs/TESTING.md](docs/TESTING.md) for the exact live PostgreSQL/PostGIS and
 
 See [docs/EVIDENCE_TRANSFER.md](docs/EVIDENCE_TRANSFER.md) for the offline-safe JPG upload flow and exact Windows/Pi verification commands.
 
+See [docs/PX4_SITL.md](docs/PX4_SITL.md) for the optional, default-off MAVSDK vehicle provider, WSL2/PX4 SITL setup, telemetry verification, explicit simulation labeling, and later Pixhawk configuration boundary.
+
 The backend uses an in-memory repository only when `DATABASE_URL` is absent and prints a warning because that mode loses data on restart.
 
 ## Safety boundary

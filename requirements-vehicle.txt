@@ -1,0 +1,3 @@
+# Optional PX4 vehicle integration. Not required for VEHICLE_PROVIDER=none.
+# 3.x retains the mature asyncio/gRPC API; 4.x is a newly incompatible binding.
+mavsdk-grpc==3.17.4
