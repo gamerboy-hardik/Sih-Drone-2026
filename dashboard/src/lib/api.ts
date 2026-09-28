@@ -1,4 +1,4 @@
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:3000/api';
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://127.0.0.1:3000/api';
 
 export async function fetchSummary() {
   try {
@@ -63,7 +63,7 @@ export async function fetchTelemetry(limit = 100) {
 
 export async function fetchSystemStatus() {
   try {
-    const res = await fetch(`http://localhost:3000/api/health`, { next: { revalidate: 1 } });
+    const res = await fetch(`${API_BASE_URL}/health`, { next: { revalidate: 1 } });
     if (!res.ok) throw new Error('Failed to fetch health');
     return await res.json();
   } catch (error) {
@@ -76,3 +76,5 @@ export function getEvidenceUrl(filename: string) {
   if (!filename) return null;
   return `${API_BASE_URL}/evidence/${filename}`;
 }
+
+

@@ -7,6 +7,11 @@ function createApp({ detectionRepository }) {
   if (!detectionRepository) throw new Error("detectionRepository is required");
   const app = express();
   app.disable("x-powered-by");
+  app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+    next();
+  });
   app.use(express.json({ limit: "1mb" }));
   app.get("/api/health", async (_request, response, next) => {
     try {
