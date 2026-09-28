@@ -1,5 +1,7 @@
 from pathlib import Path
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import sqlite3
 import tempfile
 import unittest
 
@@ -49,6 +51,48 @@ class OutboxTests(unittest.TestCase):
         self.assertEqual(state.attempts, 1)
         self.assertEqual(state.last_error, "offline")
         self.assertEqual(len(self.outbox.pending(now=now + timedelta(seconds=3))), 1)
+
+    def test_evidence_waits_for_metadata_and_has_independent_delivery_state(self):
+        evidence_path = Path(self.temp.name) / "event.jpg"
+        evidence_path.write_bytes(b"jpeg fixture")
+        self.outbox.enqueue(event(), evidence_path=evidence_path)
+        self.assertEqual(self.outbox.pending_evidence(), [])
+
+        self.outbox.mark_delivered(event().detection_id)
+        pending = self.outbox.pending_evidence()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0].evidence_path, str(evidence_path))
+
+        self.outbox.mark_evidence_delivered(event().detection_id)
+        self.assertEqual(self.outbox.pending_evidence(), [])
+        self.assertIsNotNone(self.outbox.state(event().detection_id).evidence_delivered_at)
+
+    def test_existing_outbox_schema_is_migrated_in_place(self):
+        legacy_path = Path(self.temp.name) / "legacy.sqlite3"
+        with closing(sqlite3.connect(legacy_path)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE outbox (
+                        detection_id TEXT PRIMARY KEY,
+                        payload TEXT NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        next_attempt_at TEXT NOT NULL,
+                        delivered_at TEXT,
+                        last_error TEXT
+                    )
+                    """
+                )
+        Outbox(legacy_path)
+        with closing(sqlite3.connect(legacy_path)) as connection:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(outbox)")}
+        self.assertTrue({
+            "evidence_path",
+            "evidence_attempts",
+            "evidence_next_attempt_at",
+            "evidence_delivered_at",
+            "evidence_last_error",
+        }.issubset(columns))
 
 
 if __name__ == "__main__":
