@@ -16,7 +16,13 @@ Start Docker Desktop, then start this project's isolated PostGIS service:
 docker compose up -d database
 ```
 
-The initial migration in `database/migrations/001_initial.sql` is applied automatically when the named development volume is first initialized. The default host port is `55432`; the container still uses port `5432` internally.
+Migrations are applied automatically when the named development volume is first initialized. For an existing volume, apply new additive migrations explicitly:
+
+```powershell
+docker compose exec -T database psql -v ON_ERROR_STOP=1 -U disaster -d disaster -f /docker-entrypoint-initdb.d/003_sitl_missions.sql
+```
+
+The default host port is `55432`; the container still uses port `5432` internally.
 
 ## All milestone tests
 
@@ -25,6 +31,7 @@ $env:TEST_DATABASE_URL='postgresql://disaster:local-development-only@127.0.0.1:5
 .\.venv\Scripts\python.exe -W error::ResourceWarning -m unittest discover -s ai\tests -v
 npm.cmd --prefix backend test
 npm.cmd --prefix backend run test:integration
+npm.cmd --prefix dashboard run lint
 npm.cmd --prefix dashboard run build
 npm.cmd --prefix backend audit --omit=dev
 npm.cmd --prefix dashboard audit
@@ -57,5 +64,5 @@ Do not add `-v` unless you intentionally want to delete the development database
 
 The normal Python suite creates the default provider, snapshots it, and shuts it down without importing MAVSDK or opening a vehicle connection. This is the automated no-PX4 regression boundary; the camera script itself is not launched on a PC that has no Hawkeye device.
 
-Optional live PX4 SITL steps are in [PX4_SITL.md](PX4_SITL.md). They are manual because this repository does not install PX4/Gazebo or alter OS-level simulation dependencies.
+Optional live PX4 SITL telemetry and autonomous waypoint validation steps are in [PX4_SITL.md](PX4_SITL.md). They are manual because this repository does not install PX4/Gazebo or alter OS-level simulation dependencies. Automated MAVSDK tests use fakes and never arm a real or simulated vehicle.
 

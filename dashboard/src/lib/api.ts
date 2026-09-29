@@ -43,6 +43,42 @@ export interface VehicleTelemetryRecord {
   gps_fix: string | null;
 }
 
+export type MissionStatus = 'draft' | 'ready' | 'uploading' | 'uploaded' | 'starting' | 'active' | 'completed' | 'failed' | 'cancelled';
+
+export interface MissionWaypointRecord {
+  sequence: number;
+  latitude: number;
+  longitude: number;
+  relative_altitude_m: number;
+  acceptance_radius_m: number | null;
+  speed_mps: number | null;
+}
+
+export interface MissionRecord {
+  id: string;
+  name: string;
+  status: MissionStatus;
+  environment: 'px4_sitl';
+  completion_action: 'rtl';
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  execution_requested_at: string | null;
+  cancel_requested_at: string | null;
+  progress_current: number;
+  progress_total: number;
+  last_error: string | null;
+  waypoints: MissionWaypointRecord[];
+}
+
+export interface MissionInput {
+  name: string;
+  environment: 'px4_sitl';
+  completion_action: 'rtl';
+  waypoints: Omit<MissionWaypointRecord, 'sequence'>[];
+}
+
 export async function fetchSummary() {
   try {
     const res = await fetch(`${API_BASE_URL}/summary`, { next: { revalidate: 1 } });
@@ -80,7 +116,7 @@ export async function fetchDetection(id: string): Promise<DetectionDetailRecord 
   }
 }
 
-export async function fetchMissions() {
+export async function fetchMissions(): Promise<MissionRecord[] | null> {
   try {
     const res = await fetch(`${API_BASE_URL}/missions`, { next: { revalidate: 1 } });
     if (!res.ok) throw new Error('Failed to fetch missions');
@@ -90,6 +126,33 @@ export async function fetchMissions() {
     console.error(error);
     return null;
   }
+}
+
+async function missionRequest(path: string, method: 'POST' | 'PUT', body?: MissionInput): Promise<MissionRecord> {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const payload = await res.json();
+  if (!res.ok) throw new Error(payload.details?.join(', ') || payload.error || 'Mission request failed');
+  return payload.mission ?? payload;
+}
+
+export function createMission(input: MissionInput) {
+  return missionRequest('/missions', 'POST', input);
+}
+
+export function updateMission(id: string, input: MissionInput) {
+  return missionRequest(`/missions/${encodeURIComponent(id)}`, 'PUT', input);
+}
+
+export function executeMission(id: string) {
+  return missionRequest(`/missions/${encodeURIComponent(id)}/execute`, 'POST');
+}
+
+export function cancelMission(id: string) {
+  return missionRequest(`/missions/${encodeURIComponent(id)}/cancel`, 'POST');
 }
 
 export async function fetchTelemetry(limit = 100): Promise<VehicleTelemetryRecord[] | null> {

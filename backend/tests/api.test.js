@@ -40,6 +40,7 @@ before(async () => {
     detectionRepository: new MemoryDetectionRepository(),
     evidenceDir,
     maxEvidenceBytes: 1024,
+    missionExecutionEnvironment: "px4_sitl",
   }).listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -56,6 +57,23 @@ async function uploadEvidence(filename, content = jpeg, type = "image/jpeg") {
     method: "PUT",
     headers: { "x-evidence-sha256": crypto.createHash("sha256").update(content).digest("hex") },
     body: form,
+  });
+}
+
+const missionInput = (overrides = {}) => ({
+  name: "SITL perimeter check",
+  environment: "px4_sitl",
+  completion_action: "rtl",
+  waypoints: [
+    { latitude: 47.3977, longitude: 8.5456, relative_altitude_m: 10, acceptance_radius_m: 2, speed_mps: 4 },
+    { latitude: 47.3978, longitude: 8.5458, relative_altitude_m: 12 },
+  ],
+  ...overrides,
+});
+
+async function createMission(input = missionInput()) {
+  return fetch(`${baseUrl}/api/missions`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
   });
 }
 
@@ -197,4 +215,107 @@ test("oversized evidence is rejected", async () => {
   const response = await uploadEvidence("oversized.jpg", content);
   assert.equal(response.status, 413);
   assert.equal((await response.json()).error, "evidence_too_large");
+});
+
+test("mission validation rejects unsafe environment, coordinates, and altitude", async () => {
+  const response = await createMission(missionInput({
+    environment: "px4_hardware",
+    waypoints: [{ latitude: 91, longitude: 8, relative_altitude_m: 500 }],
+  }));
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.ok(body.details.some((detail) => detail.includes("environment")));
+  assert.ok(body.details.some((detail) => detail.includes("latitude")));
+  assert.ok(body.details.some((detail) => detail.includes("relative_altitude_m")));
+});
+
+test("draft mission can be created, listed, retrieved, and updated", async () => {
+  const response = await createMission();
+  assert.equal(response.status, 201);
+  const created = await response.json();
+  assert.equal(created.status, "draft");
+  assert.equal(created.environment, "px4_sitl");
+  assert.equal(created.waypoints.length, 2);
+  const changed = missionInput({ name: "Updated SITL mission", waypoints: [missionInput().waypoints[0]] });
+  const update = await fetch(`${baseUrl}/api/missions/${created.id}`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(changed),
+  });
+  assert.equal(update.status, 200);
+  assert.equal((await update.json()).waypoints.length, 1);
+  const retrieved = await (await fetch(`${baseUrl}/api/missions/${created.id}`)).json();
+  assert.equal(retrieved.name, "Updated SITL mission");
+  const listed = await (await fetch(`${baseUrl}/api/missions`)).json();
+  assert.equal(listed.execution_environment, "px4_sitl");
+  assert.ok(listed.missions.some((mission) => mission.id === created.id));
+});
+
+test("mission execution request and worker claim are idempotent", async () => {
+  const mission = await (await createMission()).json();
+  const first = await fetch(`${baseUrl}/api/missions/${mission.id}/execute`, { method: "POST" });
+  assert.equal(first.status, 202);
+  assert.equal((await first.json()).duplicate, false);
+  const retry = await fetch(`${baseUrl}/api/missions/${mission.id}/execute`, { method: "POST" });
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).duplicate, true);
+  const claim = await fetch(`${baseUrl}/api/missions/claim`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ environment: "px4_sitl" }),
+  });
+  assert.equal(claim.status, 200);
+  const claimed = await claim.json();
+  assert.equal(claimed.id, mission.id);
+  assert.equal(claimed.status, "uploading");
+  assert.match(claimed.execution_token, /^[0-9a-f-]{36}$/);
+  const terminal = await fetch(`${baseUrl}/api/missions/${mission.id}/status`, {
+    method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ execution_token: claimed.execution_token, status: "cancelled", progress_current: 0, progress_total: 2 }),
+  });
+  assert.equal(terminal.status, 200);
+});
+
+test("worker lifecycle enforces token and ordered state transitions", async () => {
+  const mission = await (await createMission()).json();
+  await fetch(`${baseUrl}/api/missions/${mission.id}/execute`, { method: "POST" });
+  const claimed = await (await fetch(`${baseUrl}/api/missions/claim`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ environment: "px4_sitl" }),
+  })).json();
+  const update = (status, extra = {}) => fetch(`${baseUrl}/api/missions/${mission.id}/status`, {
+    method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ execution_token: claimed.execution_token, status, progress_current: 0, progress_total: 2, ...extra }),
+  });
+  assert.equal((await update("active")).status, 409);
+  assert.equal((await update("uploaded")).status, 200);
+  assert.equal((await update("starting")).status, 200);
+  assert.equal((await update("active", { progress_current: 1 })).status, 200);
+  const cancel = await fetch(`${baseUrl}/api/missions/${mission.id}/cancel`, { method: "POST" });
+  assert.equal(cancel.status, 202);
+  assert.ok((await cancel.json()).mission.cancel_requested_at);
+  assert.equal((await update("cancelled", { progress_current: 1 })).status, 200);
+  const duplicate = await update("cancelled", { progress_current: 1 });
+  assert.equal(duplicate.status, 200);
+});
+
+test("queued cancellation is immediate and idempotent", async () => {
+  const mission = await (await createMission()).json();
+  await fetch(`${baseUrl}/api/missions/${mission.id}/execute`, { method: "POST" });
+  const first = await fetch(`${baseUrl}/api/missions/${mission.id}/cancel`, { method: "POST" });
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).mission.status, "cancelled");
+  const retry = await fetch(`${baseUrl}/api/missions/${mission.id}/cancel`, { method: "POST" });
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).duplicate, true);
+});
+
+test("mission execution fails closed when backend is not explicitly SITL", async () => {
+  const guardedRepository = new MemoryDetectionRepository();
+  const guardedMission = await guardedRepository.createMission(missionInput());
+  const guardedServer = createApp({ detectionRepository: guardedRepository }).listen(0, "127.0.0.1");
+  await new Promise((resolve) => guardedServer.once("listening", resolve));
+  try {
+    const response = await fetch(`http://127.0.0.1:${guardedServer.address().port}/api/missions/${guardedMission.id}/execute`, { method: "POST" });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error, "sitl_execution_only");
+    assert.equal((await guardedRepository.getMission(guardedMission.id)).status, "draft");
+  } finally {
+    await new Promise((resolve, reject) => guardedServer.close((error) => error ? reject(error) : resolve()));
+  }
 });

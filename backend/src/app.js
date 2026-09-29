@@ -3,6 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const multer = require("multer");
 const { validateDetection, validateTelemetry } = require("./validation");
+const { isMissionId, validateMission, validateMissionStatus } = require("./mission-validation");
 const {
   DEFAULT_MAX_EVIDENCE_BYTES,
   createEvidenceUpload,
@@ -13,6 +14,7 @@ function createApp({
   detectionRepository,
   evidenceDir: configuredEvidenceDir,
   maxEvidenceBytes = DEFAULT_MAX_EVIDENCE_BYTES,
+  missionExecutionEnvironment = "unavailable",
 }) {
   if (!detectionRepository) throw new Error("detectionRepository is required");
   const app = express();
@@ -20,7 +22,7 @@ function createApp({
   app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, X-Evidence-SHA256");
-    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS");
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
@@ -36,6 +38,7 @@ function createApp({
         service: "Disaster Drone Backend",
         storage: detectionRepository.kind ?? "unknown",
         database: detectionRepository.kind === "postgres" ? "online" : "not_configured",
+        mission_execution_environment: missionExecutionEnvironment,
         vehicle: vehicle ?? {
           connected: false,
           vehicle_source: "unavailable",
@@ -91,7 +94,71 @@ function createApp({
     try { response.json(await detectionRepository.getSummary()); } catch (error) { next(error); }
   });
   app.get("/api/missions", async (_request, response, next) => {
-    try { response.json({ missions: await detectionRepository.listMissions() }); } catch (error) { next(error); }
+    try {
+      response.json({ missions: await detectionRepository.listMissions(), execution_environment: missionExecutionEnvironment });
+    } catch (error) { next(error); }
+  });
+  app.post("/api/missions", async (request, response, next) => {
+    const result = validateMission(request.body);
+    if (!result.success) return response.status(400).json({ error: "validation_failed", details: result.errors });
+    try { return response.status(201).json(await detectionRepository.createMission(result.data)); } catch (error) { return next(error); }
+  });
+  app.post("/api/missions/claim", async (request, response, next) => {
+    if (request.body?.environment !== "px4_sitl" || missionExecutionEnvironment !== "px4_sitl") {
+      return response.status(403).json({ error: "sitl_execution_only" });
+    }
+    try {
+      const mission = await detectionRepository.claimMission("px4_sitl");
+      return mission ? response.json(mission) : response.status(204).send();
+    } catch (error) { return next(error); }
+  });
+  app.get("/api/missions/:id", async (request, response, next) => {
+    if (!isMissionId(request.params.id)) return response.status(400).json({ error: "invalid_mission_id" });
+    try {
+      const mission = await detectionRepository.getMission(request.params.id);
+      return mission ? response.json(mission) : response.status(404).json({ error: "mission_not_found" });
+    } catch (error) { return next(error); }
+  });
+  app.put("/api/missions/:id", async (request, response, next) => {
+    if (!isMissionId(request.params.id)) return response.status(400).json({ error: "invalid_mission_id" });
+    const validated = validateMission(request.body);
+    if (!validated.success) return response.status(400).json({ error: "validation_failed", details: validated.errors });
+    try {
+      const result = await detectionRepository.updateMission(request.params.id, validated.data);
+      if (!result.ok) return response.status(result.reason === "not_found" ? 404 : 409).json({ error: result.reason });
+      return response.json(result.mission);
+    } catch (error) { return next(error); }
+  });
+  app.post("/api/missions/:id/execute", async (request, response, next) => {
+    if (!isMissionId(request.params.id)) return response.status(400).json({ error: "invalid_mission_id" });
+    if (missionExecutionEnvironment !== "px4_sitl") return response.status(403).json({ error: "sitl_execution_only" });
+    try {
+      const mission = await detectionRepository.getMission(request.params.id);
+      if (!mission) return response.status(404).json({ error: "mission_not_found" });
+      if (mission.environment !== "px4_sitl") return response.status(403).json({ error: "sitl_execution_only" });
+      const result = await detectionRepository.requestMissionExecution(request.params.id);
+      if (!result.ok) return response.status(409).json({ error: result.reason });
+      return response.status(result.duplicate ? 200 : 202).json({ duplicate: result.duplicate, mission: result.mission });
+    } catch (error) { return next(error); }
+  });
+  app.post("/api/missions/:id/cancel", async (request, response, next) => {
+    if (!isMissionId(request.params.id)) return response.status(400).json({ error: "invalid_mission_id" });
+    try {
+      const result = await detectionRepository.requestMissionCancellation(request.params.id);
+      if (!result.ok) return response.status(result.reason === "not_found" ? 404 : 409).json({ error: result.reason });
+      return response.status(result.mission.status === "cancelled" ? 200 : 202).json({ duplicate: result.duplicate, mission: result.mission });
+    } catch (error) { return next(error); }
+  });
+  app.patch("/api/missions/:id/status", async (request, response, next) => {
+    if (!isMissionId(request.params.id)) return response.status(400).json({ error: "invalid_mission_id" });
+    if (missionExecutionEnvironment !== "px4_sitl") return response.status(403).json({ error: "sitl_execution_only" });
+    const validated = validateMissionStatus(request.body);
+    if (!validated.success) return response.status(400).json({ error: "validation_failed", details: validated.errors });
+    try {
+      const result = await detectionRepository.updateMissionStatus(request.params.id, validated.data);
+      if (!result.ok) return response.status(result.reason === "not_found" ? 404 : 409).json({ error: result.reason });
+      return response.json(result.mission);
+    } catch (error) { return next(error); }
   });
   app.get("/api/telemetry", async (request, response, next) => {
     const parsed = Number.parseInt(request.query.limit ?? "100", 10);

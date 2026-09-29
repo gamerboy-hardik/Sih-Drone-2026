@@ -3,11 +3,11 @@
 import { useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import L from 'leaflet';
-import { MapContainer, Marker, Popup, TileLayer, useMap } from 'react-leaflet';
+import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet-defaulticon-compatibility/dist/leaflet-defaulticon-compatibility.css';
 import 'leaflet-defaulticon-compatibility';
-import type { DetectionRecord, VehicleTelemetryRecord } from '../lib/api';
+import type { DetectionRecord, MissionRecord, VehicleTelemetryRecord } from '../lib/api';
 import styles from './MapComponent.module.css';
 
 const FALLBACK_CENTER: [number, number] = [37.7749, -122.4194];
@@ -48,9 +48,10 @@ function ViewportController({ positions }: { positions: [number, number][] }) {
 interface MapComponentProps {
   detections: DetectionRecord[];
   latestTelemetry: VehicleTelemetryRecord | null;
+  mission: MissionRecord | null;
 }
 
-export default function MapComponent({ detections, latestTelemetry }: MapComponentProps) {
+export default function MapComponent({ detections, latestTelemetry, mission }: MapComponentProps) {
   const validDetections = useMemo(
     () => detections.filter((detection) => hasValidCoordinate(detection.latitude, detection.longitude)),
     [detections],
@@ -61,11 +62,18 @@ export default function MapComponent({ detections, latestTelemetry }: MapCompone
     && telemetryFresh
     && hasValidCoordinate(latestTelemetry.latitude, latestTelemetry.longitude),
   );
+  const missionPositions = useMemo<[number, number][]>(
+    () => mission?.waypoints
+      .filter((waypoint) => hasValidCoordinate(waypoint.latitude, waypoint.longitude))
+      .map((waypoint) => [waypoint.latitude, waypoint.longitude]) ?? [],
+    [mission],
+  );
   const positions = useMemo<[number, number][]>(() => {
     const points = validDetections.map<[number, number]>((detection) => [detection.latitude!, detection.longitude!]);
     if (aircraftVisible && latestTelemetry) points.push([latestTelemetry.latitude!, latestTelemetry.longitude!]);
+    points.push(...missionPositions);
     return points;
-  }, [aircraftVisible, latestTelemetry, validDetections]);
+  }, [aircraftVisible, latestTelemetry, missionPositions, validDetections]);
 
   const initialCenter = positions[0] ?? FALLBACK_CENTER;
   const aircraftLabel = latestTelemetry?.vehicle_source === 'px4_sitl'
@@ -100,6 +108,13 @@ export default function MapComponent({ detections, latestTelemetry }: MapCompone
           <strong className={styles.unavailable}>{telemetryStatus}</strong>
         )}
       </div>
+      {mission && missionPositions.length > 0 && (
+        <div className={styles.missionReadout}>
+          <span>SIMULATION MISSION PATH</span>
+          <strong>{mission.name}</strong>
+          <small>{missionPositions.length} aircraft waypoints · {mission.status} · RTL</small>
+        </div>
+      )}
 
       <MapContainer center={initialCenter} zoom={positions.length ? 15 : 13} className={styles.map}>
         <ViewportController positions={positions} />
@@ -107,6 +122,27 @@ export default function MapComponent({ detections, latestTelemetry }: MapCompone
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         />
+
+        {missionPositions.length > 1 && (
+          <Polyline positions={missionPositions} pathOptions={{ color: '#22d3ee', weight: 4, opacity: 0.9, dashArray: '8 7' }} />
+        )}
+        {mission && missionPositions.map((position, index) => (
+          <Marker
+            key={`${mission.id}:${index}`}
+            position={position}
+            icon={L.divIcon({ className: styles.missionWaypoint, html: `<span>${index + 1}</span>`, iconSize: [30, 30], iconAnchor: [15, 15] })}
+          >
+            <Popup>
+              <div className={styles.popupContent}>
+                <div className={styles.missionLabel}>SIMULATION · AIRCRAFT WAYPOINT</div>
+                <strong>{mission.name} / WP {index + 1}</strong>
+                <div>Coordinates: {position[0].toFixed(7)}, {position[1].toFixed(7)}</div>
+                <div>Relative altitude: {mission.waypoints[index].relative_altitude_m} m</div>
+                <div className={styles.positionNotice}>Planned flight coordinate—not a survivor location.</div>
+              </div>
+            </Popup>
+          </Marker>
+        ))}
 
         {aircraftVisible && latestTelemetry && (
           <Marker
