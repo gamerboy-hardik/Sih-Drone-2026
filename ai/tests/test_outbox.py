@@ -67,6 +67,27 @@ class OutboxTests(unittest.TestCase):
         self.assertEqual(self.outbox.pending_evidence(), [])
         self.assertIsNotNone(self.outbox.state(event().detection_id).evidence_delivered_at)
 
+    def test_permanent_evidence_failure_is_quarantined_and_never_pending(self):
+        evidence_path = Path(self.temp.name) / "broken.jpg"
+        self.outbox.enqueue(event(), evidence_path=evidence_path)
+        self.outbox.mark_delivered(event().detection_id)
+        self.outbox.mark_evidence_permanent_failure(event().detection_id, "zero-byte JPEG")
+        state = self.outbox.state(event().detection_id)
+        self.assertIsNotNone(state.delivered_at)
+        self.assertIsNone(state.evidence_delivered_at)
+        self.assertEqual(state.evidence_status, "quarantined")
+        self.assertIsNotNone(state.evidence_quarantined_at)
+        self.assertEqual(state.evidence_last_error, "zero-byte JPEG")
+        self.assertEqual(state.evidence_attempts, 1)
+        self.assertEqual(
+            self.outbox.pending_evidence(now=datetime.now(timezone.utc) + timedelta(days=365)),
+            [],
+        )
+        self.outbox.mark_evidence_delivered(event().detection_id)
+        state = self.outbox.state(event().detection_id)
+        self.assertEqual(state.evidence_status, "quarantined")
+        self.assertIsNone(state.evidence_delivered_at)
+
     def test_existing_outbox_schema_is_migrated_in_place(self):
         legacy_path = Path(self.temp.name) / "legacy.sqlite3"
         with closing(sqlite3.connect(legacy_path)) as connection:
@@ -92,6 +113,8 @@ class OutboxTests(unittest.TestCase):
             "evidence_next_attempt_at",
             "evidence_delivered_at",
             "evidence_last_error",
+            "evidence_status",
+            "evidence_quarantined_at",
         }.issubset(columns))
 
 

@@ -33,10 +33,11 @@ def main() -> int:
         f"metadata_delivered={summary.delivered} metadata_failed={summary.failed} "
         f"evidence_attempted={evidence.attempted} "
         f"evidence_delivered={evidence.delivered} evidence_failed={evidence.failed} "
+        f"evidence_quarantined={evidence.quarantined} "
         f"telemetry_attempted={telemetry.attempted} "
         f"telemetry_delivered={telemetry.delivered} telemetry_failed={telemetry.failed}"
     )
-    return 1 if summary.failed or evidence.failed or telemetry.failed else 0
+    return 1 if summary.failed or evidence.failed or evidence.quarantined or telemetry.failed else 0
 
 
 if __name__ == "__main__":

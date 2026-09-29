@@ -8,11 +8,13 @@ The delivery order is:
 2. Deliver metadata through the existing idempotent detection endpoint.
 3. After metadata acknowledgement, upload the JPG with multipart `PUT /api/evidence/:filename`.
 4. Mark evidence delivered only after a 2xx response.
-5. On a missing file or network/server failure, retain the row and apply the same bounded exponential-backoff policy independently to evidence.
+5. Before upload, require a regular, non-empty file with JPEG `FFD8` start and `FFD9` end signatures.
+6. On a network/server failure for valid evidence, retain the row and apply the existing bounded exponential-backoff policy.
+7. If local evidence is missing, zero bytes, corrupt, or has an invalid filename, mark it logically `quarantined` with a timestamp and reason. It is excluded from future retries and is never marked uploaded.
 
 The backend accepts JPEG files up to 10 MiB by default. It validates the URL filename, extension, multipart MIME type, JPEG signature, and optional SHA-256 header. A retry with the same filename and bytes returns a duplicate acknowledgement without writing another file. The same filename with different bytes returns HTTP 409 and does not overwrite the original. `GET /api/evidence/:filename` is unchanged and serves the same backend evidence directory used by the dashboard.
 
-No PostgreSQL migration is required. Existing SQLite outboxes gain the evidence columns automatically when `Outbox` next opens them.
+No PostgreSQL migration is required. Existing SQLite outboxes gain `evidence_status` and `evidence_quarantined_at` automatically when `Outbox` next opens them. Quarantine does not delete or move a file and does not alter the already-delivered detection metadata.
 
 ## Windows backend
 
@@ -52,6 +54,15 @@ source venv/bin/activate
 export BACKEND_URL=http://192.168.1.9:3000/api/detections
 python scripts/deliver_outbox.py
 ```
+
+The command prints separate `evidence_failed` (transient, still queued) and `evidence_quarantined` (permanent local failure) counts. It exits non-zero for either condition. Inspect quarantined reasons without changing the database:
+
+```bash
+sqlite3 logs/outbox.sqlite3 \
+  "SELECT detection_id, evidence_path, evidence_status, evidence_quarantined_at, evidence_last_error FROM outbox WHERE evidence_status = 'quarantined';"
+```
+
+The two known zero-byte JPG cases will transition to `quarantined` the next time they become due for evidence delivery. Their detection metadata remains delivered; no replacement image is fabricated.
 
 ## Verify on Windows and in the dashboard
 
