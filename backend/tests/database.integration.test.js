@@ -25,6 +25,7 @@ const integrationTest = connectionString ? test : test.skip;
 let pool;
 let repository;
 let missionId;
+let sitlMission;
 const TEST_DETECTION_IDS = [
   "20990101_010101_000001",
   "20990101_010101_000002",
@@ -34,7 +35,7 @@ const TEST_DETECTION_IDS = [
 async function cleanupFixtures() {
   await pool.query("DELETE FROM detections WHERE detection_id = ANY($1::text[])", [TEST_DETECTION_IDS]);
   await pool.query("DELETE FROM telemetry WHERE telemetry_id = $1", [telemetry().telemetry_id]);
-  await pool.query("DELETE FROM missions WHERE name = $1", ["Integration mission"]);
+  await pool.query("DELETE FROM missions WHERE name = ANY($1::text[])", [["Integration mission", "Integration SITL mission", "Integration cancel mission"]]);
 }
 
 const detection = (overrides = {}) => ({
@@ -77,11 +78,11 @@ integrationTest("PostGIS extension is available", async () => {
 
 integrationTest("mission insertion", async () => {
   const result = await pool.query(
-    "INSERT INTO missions (name, status, started_at) VALUES ($1, $2, $3) RETURNING id, status",
-    ["Integration mission", "active", "2099-01-01T00:00:00Z"],
+    "INSERT INTO missions (name, status) VALUES ($1, $2) RETURNING id, status",
+    ["Integration mission", "draft"],
   );
   missionId = result.rows[0].id;
-  assert.equal(result.rows[0].status, "active");
+  assert.equal(result.rows[0].status, "draft");
 });
 
 integrationTest("detection, object, nullable GPS insertion and retrieval", async () => {
@@ -160,5 +161,63 @@ integrationTest("invalid object write rolls back its parent detection", async ()
   );
   const result = await pool.query("SELECT count(*)::int AS count FROM detections WHERE detection_id = $1", ["20990101_010101_000003"]);
   assert.equal(result.rows[0].count, 0);
+});
+
+integrationTest("SITL mission and ordered waypoints persist with PostGIS locations", async () => {
+  sitlMission = await repository.createMission({
+    name: "Integration SITL mission", environment: "px4_sitl", completion_action: "rtl",
+    waypoints: [
+      { sequence: 0, latitude: 47.3977, longitude: 8.5456, relative_altitude_m: 10, acceptance_radius_m: 2, speed_mps: 4 },
+      { sequence: 1, latitude: 47.3978, longitude: 8.5458, relative_altitude_m: 12, acceptance_radius_m: null, speed_mps: null },
+    ],
+  });
+  assert.equal(sitlMission.status, "draft");
+  assert.deepEqual(sitlMission.waypoints.map((waypoint) => waypoint.sequence), [0, 1]);
+  const location = await pool.query(
+    `SELECT ST_Y(location::geometry) AS latitude, ST_X(location::geometry) AS longitude
+     FROM mission_waypoints WHERE mission_id = $1 ORDER BY sequence LIMIT 1`, [sitlMission.id],
+  );
+  assert.equal(location.rows[0].latitude, 47.3977);
+  assert.equal(location.rows[0].longitude, 8.5456);
+});
+
+integrationTest("PostgreSQL mission execution request and claim are idempotent", async () => {
+  const first = await repository.requestMissionExecution(sitlMission.id);
+  const duplicate = await repository.requestMissionExecution(sitlMission.id);
+  assert.equal(first.ok, true);
+  assert.equal(first.duplicate, false);
+  assert.equal(duplicate.duplicate, true);
+  const claimed = await repository.claimMission("px4_sitl");
+  assert.equal(claimed.id, sitlMission.id);
+  assert.equal(claimed.status, "uploading");
+  assert.match(claimed.execution_token, /^[0-9a-f-]{36}$/);
+  sitlMission = claimed;
+});
+
+integrationTest("PostgreSQL enforces tokenized mission status transitions", async () => {
+  const update = (status, current = 0) => repository.updateMissionStatus(sitlMission.id, {
+    execution_token: sitlMission.execution_token, status,
+    progress_current: current, progress_total: 2, error: null,
+  });
+  assert.equal((await update("active")).reason, "invalid_transition");
+  assert.equal((await update("uploaded")).ok, true);
+  assert.equal((await update("starting")).ok, true);
+  assert.equal((await update("active", 1)).ok, true);
+  const completed = await update("completed", 2);
+  assert.equal(completed.mission.status, "completed");
+  assert.ok(completed.mission.started_at);
+  assert.ok(completed.mission.ended_at);
+});
+
+integrationTest("PostgreSQL cancellation request is safe and idempotent before claim", async () => {
+  const mission = await repository.createMission({
+    name: "Integration cancel mission", environment: "px4_sitl", completion_action: "rtl",
+    waypoints: [{ sequence: 0, latitude: 47.3977, longitude: 8.5456, relative_altitude_m: 10, acceptance_radius_m: null, speed_mps: null }],
+  });
+  await repository.requestMissionExecution(mission.id);
+  const first = await repository.requestMissionCancellation(mission.id);
+  const duplicate = await repository.requestMissionCancellation(mission.id);
+  assert.equal(first.mission.status, "cancelled");
+  assert.equal(duplicate.duplicate, true);
 });
 

@@ -16,4 +16,6 @@ createApp({
   detectionRepository: repository,
   evidenceDir: process.env.EVIDENCE_DIR,
   maxEvidenceBytes,
+  // Mission commands are disabled unless this is explicitly px4_sitl.
+  missionExecutionEnvironment: process.env.MISSION_EXECUTION_ENVIRONMENT ?? "unavailable",
 }).listen(port, host, () => console.log(`Disaster Drone Backend running on http://${host}:${port}`));

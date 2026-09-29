@@ -13,18 +13,18 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 | Offline retry queue | Yes | SQLite outbox + HTTP worker | Yes, including live recovery lifecycle | No | No | No | Add process-crash durability stress tests |
 | Express health endpoint | Yes | App factory + repository health | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Keep in regression suite |
 | Detection ingestion API | Yes | Validated and idempotent | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Add authentication before remote deployment |
-| Missions API | Yes | Read endpoint | Backend regression tests | No | N/A | N/A | Add mutation/authentication only when required |
+| Missions API | Yes | Validated CRUD, atomic claim, tokenized state machine, cancellation | Unit + live PostgreSQL | No | No | SITL contract fixtures | Add authentication before any network deployment |
 | Telemetry API | Yes | Validated, idempotent POST + list/latest health | Unit + live PostgreSQL | No | No | Synthetic SITL-labeled fixtures | Validate against a running PX4 SITL instance |
 | Telemetry database storage | Yes | PostGIS + vehicle fields + unique telemetry ID | Live insert/retrieve/idempotency | No | No | Synthetic SITL-labeled fixtures | Add retention policy before long missions |
 | PostgreSQL | Yes | Repository + applied initial migration | Yes, PostgreSQL 17.5 container | No | No | No | Add migration version tracking before schema changes |
 | PostGIS | Yes | Geography schema and GiST indexes | Yes, PostGIS 3.5.2 spatial insert/query | No | No | Synthetic coordinates only | Add spatial query use cases later |
 | pgvector | No | Planned only | No | No | No | No | Defer until a demonstrated semantic-search use case |
-| PC simulator | No | Vehicle adapter ready | Provider tests only | No | No | Source labeling tested | Run manual PX4 SITL validation in WSL2 |
+| PC simulator | Yes | PX4 SITL telemetry proven; mission command path implemented | Automated mission control tests | No | No | Telemetry manually validated | Perform manual Gazebo waypoint flight below |
 | Next.js dashboard | Yes | Telemetry/status/map simulation labeling | Production build/typecheck | No | No | Synthetic data presentation | Validate interactively with SITL |
 | NEO-M8N GPS | No | Interface planned | No | No | No | No | Keep coordinates nullable; add adapter abstraction |
 | Pixhawk/PX4/MAVLink | No | Read-only MAVSDK provider abstraction | Software tests; no live SITL yet | No | No | Provider/source fixtures only | Run documented PX4 SITL manual validation |
 | Thermal camera/fusion | No | Planned only | No | No | No | No | Define interfaces only when hardware is selected |
-| Autonomous navigation | No | Planned only | No | No | No | No | Defer until perception/data pipeline is reliable |
+| Autonomous navigation | Partial | SITL-only waypoint upload/start/progress/cancel/RTL | Software + API + PostGIS tests | No | Explicitly blocked | Synthetic control fixtures | Perform manual Gazebo waypoint flight; do not enable hardware |
 | Report generation | No | Planned only | No | No | No | No | Defer until incident and mission data are stable |
 | SD-card reliability | Suspect | N/A | N/A | Failed checks | Real card showed I/O errors | N/A | Offline repair, then replace with known-good media |
 
@@ -60,6 +60,16 @@ No present file is evidence of a successful test on the freshly reflashed Pi.
 - `/telemetry` and `/status` displayed the connected `px4_sitl` source explicitly as simulation.
 - The operations map now consumes the latest connected, fresh telemetry fix as a distinct aircraft position, labels SITL visibly, and fits the viewport across aircraft and detection coordinates.
 - This remains software-in-the-loop validation. No physical Pixhawk, physical GPS, motor output, or real flight is claimed.
+
+## SITL waypoint mission implementation — 2026-09-29
+
+- Added migration `003_sitl_missions.sql`, ordered PostGIS waypoints, a persisted mission state machine, atomic worker claims, execution tokens, idempotent execution/cancellation, and explicit simulation environment fields.
+- Added the companion `scripts/mission_worker.py` control path using MAVSDK Mission APIs. It requires explicit MAVSDK + `px4_sitl` configuration, waits for global/home readiness, uploads before arming, reports progress, configures completion RTL, and uses pause → RTL for active cancellation.
+- Added a guarded `/missions` control UI and distinct cyan mission path/waypoint layer on `/map`. Aircraft, mission, and detection positions remain semantically distinct.
+- Python: **47 passed, 0 failed, 0 skipped** with the live database URL. Backend API: **21 passed, 0 failed, 0 skipped**. PostgreSQL/PostGIS: **12 passed, 0 failed, 0 skipped**.
+- Dashboard ESLint: **0 errors, 1 pre-existing `<img>` warning**. Next.js 16.3.6 production build/typecheck: **passed**, all 11 routes generated.
+- Migration 003 was executed successfully against the real PostgreSQL/PostGIS Compose service.
+- Automated results do **not** prove a Gazebo flight. Manual X500 takeoff/waypoints/progress/RTL validation remains required before this milestone can be called complete. No Raspberry Pi, Pixhawk hardware, GPS hardware, motors, or physical aircraft was used.
 
 ## Evidence-transfer verification — 2026-09-28
 

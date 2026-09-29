@@ -36,11 +36,29 @@ Fresh vehicle state can enrich a detection with the aircraft latitude, longitude
 
 Telemetry is sampled at a configurable low rate into a separate `telemetry_outbox` table in the existing SQLite file. It has independent acknowledgements and backoff, so telemetry failure cannot alter detection/evidence delivery state. `telemetry_id` makes HTTP and PostgreSQL retries idempotent.
 
+## SITL mission command path
+
+```text
+Dashboard /missions
+  -> validated Express state machine
+  -> PostgreSQL mission + ordered PostGIS waypoints
+  -> atomic SITL worker claim + execution token
+  -> companion mission worker
+  -> MAVSDK Mission API
+  -> MAVLink/UDP
+  -> PX4 SITL / Gazebo X500
+```
+
+Mission states are `draft`, `ready`, `uploading`, `uploaded`, `starting`, `active`, `completed`, `failed`, and `cancelled`. Drafts alone are editable. Execution request, claim, and cancellation are idempotent; worker transitions require the current execution token. The API queues commands only when `MISSION_EXECUTION_ENVIRONMENT=px4_sitl`, and the worker independently requires `VEHICLE_PROVIDER=mavsdk` plus `VEHICLE_SOURCE=px4_sitl` before it creates a MAVSDK system. This is a simulation authorization boundary, not physical-flight authorization.
+
+The worker waits for a connection plus PX4 global/home position health, uploads ordered Mission items, arms, starts, reports progress, and configures PX4 to RTL after completion. Active cancellation uses MAVSDK pause followed by RTL. PX4 remains responsible for stabilization and failsafes. Detection coordinates never become mission waypoints automatically.
+
 ## Intended boundaries
 
 - `ai/camera`: discovery and frame acquisition.
 - `ai/detection`: ONNX preprocessing, inference, post-processing, and drawing.
 - `ai/vehicle`: provider interface, sanitized state, null adapter, and optional MAVSDK adapter.
+- `ai/missions`: validated mission model, bounded-retry API client, SITL guard, MAVSDK executor, and worker.
 - `ai/telemetry`: telemetry wire events, separate durable queue, delivery, and rate-limited reporting.
 - `ai/transport`: local outbox, retry policy, and API client.
 - `backend/src`: validation, HTTP routes, services, and repositories.

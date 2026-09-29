@@ -1,3 +1,24 @@
+const MISSION_COLUMNS = `
+  SELECT m.id, m.name, m.status, m.environment, m.completion_action,
+         m.created_at, m.updated_at, m.started_at, m.ended_at,
+         m.execution_requested_at, m.cancel_requested_at, m.claimed_at,
+         m.execution_token, m.progress_current, m.progress_total, m.last_error,
+         COALESCE((
+           SELECT json_agg(json_build_object(
+             'sequence', w.sequence, 'latitude', w.latitude, 'longitude', w.longitude,
+             'relative_altitude_m', w.relative_altitude_m,
+             'acceptance_radius_m', w.acceptance_radius_m, 'speed_mps', w.speed_mps
+           ) ORDER BY w.sequence)
+           FROM mission_waypoints w WHERE w.mission_id = m.id
+         ), '[]'::json) AS waypoints
+  FROM missions m`;
+const MISSION_TRANSITIONS = {
+  uploading: new Set(["uploaded", "failed", "cancelled"]),
+  uploaded: new Set(["starting", "failed", "cancelled"]),
+  starting: new Set(["active", "failed", "cancelled"]),
+  active: new Set(["completed", "failed", "cancelled"]),
+};
+
 class PostgresDetectionRepository {
   constructor(connectionString) {
     const { Pool } = require("pg");
@@ -77,8 +98,177 @@ class PostgresDetectionRepository {
   }
 
   async listMissions() {
-    const result = await this.pool.query(`SELECT id, name, status, started_at, ended_at, created_at FROM missions ORDER BY created_at DESC`);
+    const result = await this.pool.query(`${MISSION_COLUMNS} ORDER BY m.created_at DESC`);
     return result.rows;
+  }
+
+  async getMission(id) {
+    const result = await this.pool.query(`${MISSION_COLUMNS} WHERE m.id = $1`, [id]);
+    return result.rows[0] ?? null;
+  }
+
+  async createMission(value) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const inserted = await client.query(
+        `INSERT INTO missions (name, status, environment, completion_action, progress_total)
+         VALUES ($1, 'draft', $2, $3, $4) RETURNING id`,
+        [value.name, value.environment, value.completion_action, value.waypoints.length],
+      );
+      await this._replaceWaypoints(client, inserted.rows[0].id, value.waypoints);
+      await client.query("COMMIT");
+      return this.getMission(inserted.rows[0].id);
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async updateMission(id, value) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const updated = await client.query(
+        `UPDATE missions SET name = $2, environment = $3, completion_action = $4,
+             progress_current = 0, progress_total = $5, updated_at = now()
+         WHERE id = $1 AND status = 'draft' RETURNING id`,
+        [id, value.name, value.environment, value.completion_action, value.waypoints.length],
+      );
+      if (!updated.rowCount) {
+        const exists = await client.query("SELECT status FROM missions WHERE id = $1", [id]);
+        await client.query("ROLLBACK");
+        return { ok: false, reason: exists.rowCount ? "not_draft" : "not_found" };
+      }
+      await client.query("DELETE FROM mission_waypoints WHERE mission_id = $1", [id]);
+      await this._replaceWaypoints(client, id, value.waypoints);
+      await client.query("COMMIT");
+      return { ok: true, mission: await this.getMission(id) };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async requestMissionExecution(id) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query("SELECT status FROM missions WHERE id = $1 FOR UPDATE", [id]);
+      if (!locked.rowCount) { await client.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
+      const status = locked.rows[0].status;
+      if (["ready", "uploading", "uploaded", "starting", "active"].includes(status)) {
+        await client.query("COMMIT");
+        return { ok: true, duplicate: true, mission: await this.getMission(id) };
+      }
+      if (status !== "draft") { await client.query("ROLLBACK"); return { ok: false, reason: "invalid_state" }; }
+      await client.query(
+        `UPDATE missions SET status = 'ready', execution_requested_at = now(), updated_at = now(),
+             cancel_requested_at = NULL, last_error = NULL WHERE id = $1`, [id],
+      );
+      await client.query("COMMIT");
+      return { ok: true, duplicate: false, mission: await this.getMission(id) };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async claimMission(environment) {
+    const result = await this.pool.query(
+      `WITH gate AS (
+         SELECT pg_try_advisory_xact_lock(73452026) AS acquired
+       ), candidate AS (
+         SELECT id FROM missions, gate
+         WHERE gate.acquired AND status = 'ready' AND environment = $1
+           AND NOT EXISTS (
+             SELECT 1 FROM missions running
+             WHERE running.status IN ('uploading', 'uploaded', 'starting', 'active')
+           )
+         ORDER BY execution_requested_at, created_at
+         FOR UPDATE SKIP LOCKED LIMIT 1
+       )
+       UPDATE missions m SET status = 'uploading', claimed_at = now(), updated_at = now(),
+            execution_token = gen_random_uuid()
+       FROM candidate WHERE m.id = candidate.id RETURNING m.id`,
+      [environment],
+    );
+    return result.rowCount ? this.getMission(result.rows[0].id) : null;
+  }
+
+  async requestMissionCancellation(id) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query("SELECT status FROM missions WHERE id = $1 FOR UPDATE", [id]);
+      if (!locked.rowCount) { await client.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
+      const status = locked.rows[0].status;
+      if (status === "cancelled") {
+        await client.query("COMMIT");
+        return { ok: true, duplicate: true, mission: await this.getMission(id) };
+      }
+      if (["completed", "failed"].includes(status)) {
+        await client.query("ROLLBACK");
+        return { ok: false, reason: "invalid_state" };
+      }
+      const immediate = ["draft", "ready"].includes(status);
+      await client.query(
+        `UPDATE missions SET cancel_requested_at = now(), updated_at = now(),
+             status = CASE WHEN $2 THEN 'cancelled' ELSE status END,
+             ended_at = CASE WHEN $2 THEN now() ELSE ended_at END
+         WHERE id = $1`, [id, immediate],
+      );
+      await client.query("COMMIT");
+      return { ok: true, duplicate: false, mission: await this.getMission(id) };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async updateMissionStatus(id, update) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query(
+        "SELECT status, execution_token FROM missions WHERE id = $1 FOR UPDATE", [id],
+      );
+      if (!locked.rowCount) { await client.query("ROLLBACK"); return { ok: false, reason: "not_found" }; }
+      const current = locked.rows[0];
+      if (current.execution_token !== update.execution_token) {
+        await client.query("ROLLBACK"); return { ok: false, reason: "stale_token" };
+      }
+      if (current.status !== update.status && !MISSION_TRANSITIONS[current.status]?.has(update.status)) {
+        await client.query("ROLLBACK"); return { ok: false, reason: "invalid_transition" };
+      }
+      const terminal = ["completed", "failed", "cancelled"].includes(update.status);
+      await client.query(
+        `UPDATE missions SET status = $2, progress_current = $3, progress_total = $4,
+             last_error = $5, updated_at = now(),
+             started_at = CASE WHEN $2 = 'active' THEN COALESCE(started_at, now()) ELSE started_at END,
+             ended_at = CASE WHEN $6 THEN now() ELSE ended_at END
+         WHERE id = $1`,
+        [id, update.status, update.progress_current, update.progress_total, update.error, terminal],
+      );
+      await client.query("COMMIT");
+      return { ok: true, mission: await this.getMission(id) };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async _replaceWaypoints(client, missionId, waypoints) {
+    for (const waypoint of waypoints) {
+      await client.query(
+        `INSERT INTO mission_waypoints
+          (mission_id, sequence, latitude, longitude, relative_altitude_m, acceptance_radius_m, speed_mps, location)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+           ST_SetSRID(ST_MakePoint($4, $3), 4326)::geography)`,
+        [missionId, waypoint.sequence, waypoint.latitude, waypoint.longitude, waypoint.relative_altitude_m,
+          waypoint.acceptance_radius_m, waypoint.speed_mps],
+      );
+    }
   }
 
   async listTelemetry(limit = 100) {
