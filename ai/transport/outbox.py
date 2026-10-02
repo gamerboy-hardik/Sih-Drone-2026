@@ -43,6 +43,8 @@ class OutboxState:
     evidence_next_attempt_at: str | None
     evidence_delivered_at: str | None
     evidence_last_error: str | None
+    evidence_status: str
+    evidence_quarantined_at: str | None
 
 
 class Outbox:
@@ -71,7 +73,9 @@ class Outbox:
                         evidence_attempts INTEGER NOT NULL DEFAULT 0,
                         evidence_next_attempt_at TEXT,
                         evidence_delivered_at TEXT,
-                        evidence_last_error TEXT
+                        evidence_last_error TEXT,
+                        evidence_status TEXT NOT NULL DEFAULT 'pending',
+                        evidence_quarantined_at TEXT
                     )
                     """
                 )
@@ -85,10 +89,20 @@ class Outbox:
                     "evidence_next_attempt_at": "TEXT",
                     "evidence_delivered_at": "TEXT",
                     "evidence_last_error": "TEXT",
+                    "evidence_status": "TEXT NOT NULL DEFAULT 'pending'",
+                    "evidence_quarantined_at": "TEXT",
                 }
                 for name, definition in migrations.items():
                     if name not in columns:
                         connection.execute(f"ALTER TABLE outbox ADD COLUMN {name} {definition}")
+                connection.execute(
+                    """
+                    UPDATE outbox
+                    SET evidence_status = 'delivered'
+                    WHERE evidence_delivered_at IS NOT NULL
+                      AND evidence_status = 'pending'
+                    """
+                )
 
     def enqueue(
         self,
@@ -159,6 +173,8 @@ class Outbox:
                 WHERE delivered_at IS NOT NULL
                   AND evidence_path IS NOT NULL
                   AND evidence_delivered_at IS NULL
+                  AND evidence_status = 'pending'
+                  AND evidence_next_attempt_at IS NOT NULL
                   AND evidence_next_attempt_at <= ?
                 ORDER BY evidence_next_attempt_at, detection_id
                 LIMIT ?
@@ -172,7 +188,8 @@ class Outbox:
             row = connection.execute(
                 """SELECT detection_id, attempts, next_attempt_at, delivered_at, last_error,
                           evidence_path, evidence_attempts, evidence_next_attempt_at,
-                          evidence_delivered_at, evidence_last_error
+                          evidence_delivered_at, evidence_last_error,
+                          evidence_status, evidence_quarantined_at
                    FROM outbox WHERE detection_id = ?""",
                 (detection_id,),
             ).fetchone()
@@ -194,8 +211,9 @@ class Outbox:
                 connection.execute(
                     """
                     UPDATE outbox
-                    SET evidence_delivered_at = ?, evidence_last_error = NULL
-                    WHERE detection_id = ?
+                    SET evidence_delivered_at = ?, evidence_last_error = NULL,
+                        evidence_status = 'delivered', evidence_quarantined_at = NULL
+                    WHERE detection_id = ? AND evidence_status = 'pending'
                     """,
                     (now, detection_id),
                 )
@@ -249,9 +267,38 @@ class Outbox:
                     """
                     UPDATE outbox
                     SET evidence_attempts = ?, evidence_next_attempt_at = ?, evidence_last_error = ?
-                    WHERE detection_id = ?
+                    WHERE detection_id = ? AND evidence_status = 'pending'
                     """,
                     (attempts, next_attempt.isoformat(), error[:1000], detection_id),
                 )
+
+    def mark_evidence_permanent_failure(
+        self,
+        detection_id: str,
+        error: str,
+        now: datetime | None = None,
+    ) -> None:
+        """Logically quarantine invalid local evidence without altering delivered metadata."""
+        failed_at = (now or datetime.now(timezone.utc)).isoformat()
+        with closing(self._connect()) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE outbox
+                    SET evidence_attempts = evidence_attempts + 1,
+                        evidence_next_attempt_at = NULL,
+                        evidence_last_error = ?,
+                        evidence_status = 'quarantined',
+                        evidence_quarantined_at = ?
+                    WHERE detection_id = ? AND evidence_status = 'pending'
+                    """,
+                    (error[:1000], failed_at, detection_id),
+                )
+                if cursor.rowcount == 0:
+                    row = connection.execute(
+                        "SELECT 1 FROM outbox WHERE detection_id = ?", (detection_id,)
+                    ).fetchone()
+                    if row is None:
+                        raise KeyError(detection_id)
 
 

@@ -8,7 +8,7 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 | YOLO11n ONNX inference | Yes | Proven script + reusable pre/post-processing | Synthetic regression tests | Historical only | Historical Hawkeye input | No | Re-test complete ONNX session on Pi after storage recovery |
 | Person post-processing/NMS | Yes | Reusable module preserving original math | Yes, deterministic synthetic outputs | Historical only | Historical only | No | Add Pi performance/real-frame verification |
 | Evidence JPEG capture | Yes | Proof of concept | No | Historical only | Historical only | No | Make writes atomic and retain event/evidence linkage |
-| Evidence transfer | Yes | Multipart PUT with independent SQLite retry state and SHA-256 idempotency | Yes, unit and live PostgreSQL pipeline | No | No | Synthetic JPEG fixtures only | Verify with one real Hawkeye detection on Pi |
+| Evidence transfer | Yes | Multipart PUT, SHA-256 idempotency, transient retry, permanent invalid-file quarantine | Yes, unit and live PostgreSQL pipeline | No | No | Synthetic JPEG fixtures only | Verify quarantine and one valid Hawkeye upload on Pi |
 | Detection JSONL log | Yes | Proof of concept | 31 restored events validated | Historical only | Historical only | No | Integrate atomic persistence into capture loop |
 | Offline retry queue | Yes | SQLite outbox + HTTP worker | Yes, including live recovery lifecycle | No | No | No | Add process-crash durability stress tests |
 | Express health endpoint | Yes | App factory + repository health | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Keep in regression suite |
@@ -80,6 +80,15 @@ No present file is evidence of a successful test on the freshly reflashed Pi.
 - Backend dependency audit: **0 vulnerabilities**.
 - Restored runtime artifacts remained unchanged: **31 detection events and 31 evidence JPGs**.
 - No Raspberry Pi or real camera was exercised during this PC verification.
+
+## Permanent evidence failure handling — 2026-09-30
+
+- Added automatic SQLite migration for explicit `pending`, `delivered`, and `quarantined` evidence state plus quarantine timestamp and retained error reason.
+- Evidence is checked locally for existence, non-zero length, JPEG start signature, and JPEG end signature before any HTTP request.
+- Missing, zero-byte, corrupt, and invalidly named evidence is logically quarantined and excluded from `pending_evidence()` forever. Detection metadata remains delivered, the evidence is not marked uploaded, and no file is deleted or replaced.
+- Valid evidence retains the existing multipart upload, acknowledgement, idempotency, and transient exponential-backoff behavior.
+- Automated fixtures cover both known zero-byte cases, missing evidence, corrupt start/end signatures, valid upload, transient upload failure, state migration, and permanent pending exclusion. No Pi, Hawkeye, runtime evidence file, or PX4/SITL code was exercised or modified.
+- Full Python suite with live database integration: **51 passed, 0 failed, 0 skipped**.
 
 ## Perception-to-database milestone verification — 2026-09-27
 

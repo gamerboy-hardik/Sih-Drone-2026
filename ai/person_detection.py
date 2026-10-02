@@ -221,6 +221,8 @@ while True:
             print(f"[API] Delivered {evidence_delivery.delivered} evidence image(s)")
         if evidence_delivery.failed:
             print(f"[API] {evidence_delivery.failed} evidence image(s) remain queued for retry")
+        if evidence_delivery.quarantined:
+            print(f"[API] {evidence_delivery.quarantined} invalid evidence image(s) quarantined; metadata remains delivered")
         print(
             f"[DETECTION] "
             f"{person_count} person(s) "

@@ -31,6 +31,11 @@ class EvidenceDeliverySummary:
     attempted: int = 0
     delivered: int = 0
     failed: int = 0
+    quarantined: int = 0
+
+
+class PermanentEvidenceError(ValueError):
+    """Local evidence cannot become uploadable through a network retry."""
 
 
 def deliver_pending(
@@ -72,9 +77,9 @@ def _evidence_url(backend_url: str, filename: str) -> str:
 
 def _multipart_jpeg(filename: str, content: bytes) -> tuple[bytes, str]:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}\.(?:jpg|jpeg)", filename, re.IGNORECASE):
-        raise ValueError("invalid evidence filename")
+        raise PermanentEvidenceError("invalid evidence filename")
     if ".." in filename:
-        raise ValueError("invalid evidence filename")
+        raise PermanentEvidenceError("invalid evidence filename")
     boundary = f"disaster-drone-{uuid.uuid4().hex}"
     prefix = (
         f"--{boundary}\r\n"
@@ -85,6 +90,25 @@ def _multipart_jpeg(filename: str, content: bytes) -> tuple[bytes, str]:
     return prefix + content + suffix, boundary
 
 
+def _validated_jpeg(path_value: str) -> bytes:
+    path = Path(path_value)
+    try:
+        if not path.is_file():
+            raise PermanentEvidenceError(f"evidence file is missing: {path}")
+        if path.stat().st_size == 0:
+            raise PermanentEvidenceError(f"evidence file is zero bytes: {path}")
+        content = path.read_bytes()
+    except FileNotFoundError as error:
+        raise PermanentEvidenceError(f"evidence file is missing: {path}") from error
+    if not content:
+        raise PermanentEvidenceError(f"evidence file is zero bytes: {path}")
+    if not content.startswith(b"\xff\xd8"):
+        raise PermanentEvidenceError(f"evidence file has invalid JPEG start signature: {path}")
+    if not content.endswith(b"\xff\xd9"):
+        raise PermanentEvidenceError(f"evidence file has invalid JPEG end signature: {path}")
+    return content
+
+
 def deliver_evidence_pending(
     outbox: Outbox,
     backend_url: str,
@@ -93,15 +117,18 @@ def deliver_evidence_pending(
     limit: int = 10,
     now: datetime | None = None,
 ) -> EvidenceDeliverySummary:
-    attempted = delivered = failed = 0
+    attempted = delivered = failed = quarantined = 0
     for item in outbox.pending_evidence(limit=limit, now=now):
         attempted += 1
         try:
-            payload = json.loads(item.payload)
-            filename = payload["evidence_image"]
+            try:
+                payload = json.loads(item.payload)
+                filename = payload["evidence_image"]
+            except (json.JSONDecodeError, KeyError, TypeError) as error:
+                raise PermanentEvidenceError("event has no valid evidence filename") from error
             if not isinstance(filename, str) or not filename:
-                raise ValueError("event has no evidence filename")
-            content = Path(item.evidence_path).read_bytes()
+                raise PermanentEvidenceError("event has no valid evidence filename")
+            content = _validated_jpeg(item.evidence_path)
             body, boundary = _multipart_jpeg(filename, content)
             request = urllib.request.Request(
                 _evidence_url(backend_url, filename),
@@ -118,8 +145,11 @@ def deliver_evidence_pending(
                     raise RuntimeError(f"backend returned HTTP {response.status}")
             outbox.mark_evidence_delivered(item.detection_id)
             delivered += 1
-        except (KeyError, OSError, ValueError, RuntimeError, urllib.error.URLError) as error:
+        except PermanentEvidenceError as error:
+            outbox.mark_evidence_permanent_failure(item.detection_id, str(error), now=now)
+            quarantined += 1
+        except (OSError, ValueError, RuntimeError, urllib.error.URLError) as error:
             outbox.mark_evidence_failed(item.detection_id, str(error), now=now)
             failed += 1
-    return EvidenceDeliverySummary(attempted, delivered, failed)
+    return EvidenceDeliverySummary(attempted, delivered, failed, quarantined)
 
