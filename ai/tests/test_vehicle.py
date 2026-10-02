@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import asyncio
 import unittest
 
 from ai.detection.event_builder import build_detection_event
 from ai.vehicle.provider import NullVehicleProvider, create_vehicle_provider
+from ai.vehicle.mavsdk_provider import MavsdkVehicleProvider
 from ai.vehicle.state import VehicleState
 
 
@@ -40,6 +42,21 @@ class VehicleProviderTests(unittest.TestCase):
         })
         self.assertEqual(provider.vehicle_source, "px4_sitl")
         self.assertEqual(provider.system_address, "udpin://127.0.0.1:15540")
+        self.assertFalse(provider.snapshot().connected)
+
+    def test_mavsdk_connection_failure_is_logged_without_terminating_provider(self):
+        provider = None
+
+        def fail_factory():
+            provider._stop.set()
+            raise RuntimeError("diagnostic connection failure")
+
+        provider = MavsdkVehicleProvider(
+            "udpin://127.0.0.1:15540", "px4_sitl", system_factory=fail_factory,
+        )
+        with self.assertLogs("ai.vehicle.mavsdk_provider", level="WARNING") as captured:
+            asyncio.run(provider._run())
+        self.assertIn("diagnostic connection failure", " ".join(captured.output))
         self.assertFalse(provider.snapshot().connected)
 
     def test_malformed_position_is_removed_not_clamped_or_invented(self):

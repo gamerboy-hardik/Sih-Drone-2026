@@ -15,6 +15,7 @@ class TelemetryDeliverySummary:
     attempted: int = 0
     delivered: int = 0
     failed: int = 0
+    last_error: str | None = None
 
 
 def telemetry_url(detection_url: str) -> str:
@@ -33,6 +34,7 @@ def deliver_telemetry_pending(
     now: datetime | None = None,
 ) -> TelemetryDeliverySummary:
     attempted = delivered = failed = 0
+    last_error = None
     endpoint = telemetry_url(backend_url)
     for item in outbox.pending(limit=limit, now=now):
         attempted += 1
@@ -51,4 +53,6 @@ def deliver_telemetry_pending(
         except (OSError, RuntimeError, urllib.error.URLError) as error:
             outbox.mark_failed(item.telemetry_id, str(error), now=now)
             failed += 1
-    return TelemetryDeliverySummary(attempted, delivered, failed)
+            reason = getattr(error, "reason", error)
+            last_error = f"{type(error).__name__}: {reason}"
+    return TelemetryDeliverySummary(attempted, delivered, failed, last_error)

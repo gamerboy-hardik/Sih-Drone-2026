@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import logging
 import math
 import threading
 from typing import Any, AsyncIterator, Callable
 
 from .provider import VehicleProvider
 from .state import VehicleState, utc_now
+
+logger = logging.getLogger(__name__)
 
 
 class MavsdkVehicleProvider(VehicleProvider):
@@ -33,6 +36,7 @@ class MavsdkVehicleProvider(VehicleProvider):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._main_task: asyncio.Task[Any] | None = None
         self._thread: threading.Thread | None = None
+        self._last_error_signature: str | None = None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -105,6 +109,9 @@ class MavsdkVehicleProvider(VehicleProvider):
                 )
                 await asyncio.wait_for(self._wait_connected(vehicle), timeout=self.connect_timeout_seconds)
                 self._set(connected=True)
+                if self._last_error_signature:
+                    logger.info("MAVSDK vehicle connection recovered for source %s", self.vehicle_source)
+                    self._last_error_signature = None
                 tasks = [
                     asyncio.create_task(self._watch_connection(vehicle)),
                     asyncio.create_task(self._consume(vehicle.telemetry.position(), self._position)),
@@ -118,7 +125,11 @@ class MavsdkVehicleProvider(VehicleProvider):
                 await asyncio.gather(*tasks)
             except (asyncio.CancelledError, KeyboardInterrupt):
                 break
-            except Exception:
+            except Exception as error:
+                signature = f"{type(error).__name__}: {error}"
+                if signature != self._last_error_signature:
+                    logger.warning("MAVSDK vehicle connection failed for source %s: %s", self.vehicle_source, signature)
+                    self._last_error_signature = signature
                 self._set(connected=False)
             finally:
                 for task in tasks:

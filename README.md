@@ -28,13 +28,19 @@ The backend uses an in-memory repository only when `DATABASE_URL` is absent and 
 
 The `/launcher` portal replaces multi-terminal startup with profile selection, one **Start System** action, health-checked services, operator-visible logs, **Stop System**, and **Restart Failed**. It supports Hawkeye/V4L2, Pi-connected Android USB/ADB, network cameras, no-camera simulation, PX4 SITL, and monitor-only physical Pixhawk profiles.
 
+One-time installation generates and securely installs the shared Pi credential, installs the Pi systemd service, and saves the Pi address locally:
+
 ```powershell
-$env:PI_AGENT_TOKEN='<shared-random-32+-character-token>'
-$env:LAUNCHER_CONTROL_TOKEN='<different-random-32+-character-token>'
+.\scripts\install_launcher.ps1 -PiHost '<raspberry-pi-ip>'
+```
+
+Normal startup needs no token export or copying:
+
+```powershell
 .\scripts\start_launcher.ps1
 ```
 
-Open `http://127.0.0.1:3001/launcher` and enter the configured control token. Full setup, architecture, Android USB, SITL, physical-Pixhawk safety, troubleshooting, and fallback commands are in [docs/LAUNCHER.md](docs/LAUNCHER.md).
+Open `http://127.0.0.1:3001/launcher` and press **Start System**. If DHCP changes the Pi address, update only the Raspberry Pi agent URL in the portal. Full setup, architecture, Android USB, SITL, physical-Pixhawk safety, troubleshooting, and fallback commands are in [docs/LAUNCHER.md](docs/LAUNCHER.md).
 
 ## Safety boundary
 

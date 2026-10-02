@@ -63,6 +63,12 @@ class PiAgentTests(unittest.TestCase):
             self.assertEqual(state["services"]["camera"]["state"], "running")
             manager.stop()
 
+    def test_detector_process_is_always_launched_headless(self):
+        config = validate_start_request(request(camera_mode="android_usb"))
+        detector = build_process_specs(config, Path("/project"), python="python")[0]
+        self.assertEqual(detector.name, "ai_detector")
+        self.assertEqual(detector.env["DISASTER_HEADLESS"], "1")
+
     def test_no_camera_sitl_starts_no_pi_processes(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = PiServiceManager(Path(directory), popen=lambda *_args, **_kwargs: self.fail("must not start"))

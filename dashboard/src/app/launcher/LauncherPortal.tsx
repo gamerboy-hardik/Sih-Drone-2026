@@ -92,16 +92,16 @@ export default function LauncherPortal() {
             <label>WSL distribution<input value={config.sitl.distribution} onChange={(e) => patch('sitl', { ...config.sitl, distribution: e.target.value })} /></label>
             <label>PX4 path<input value={config.sitl.px4_path} onChange={(e) => patch('sitl', { ...config.sitl, px4_path: e.target.value })} /></label>
             <label>WSL project path<input value={config.sitl.project_path} onChange={(e) => patch('sitl', { ...config.sitl, project_path: e.target.value })} /></label>
-            <label>Telemetry MAVSDK address<input value={config.sitl.telemetry_address} onChange={(e) => patch('sitl', { ...config.sitl, telemetry_address: e.target.value })} /></label>
-            <label>Mission MAVSDK address<input value={config.sitl.mission_address} onChange={(e) => patch('sitl', { ...config.sitl, mission_address: e.target.value })} /></label>
+            <label>Telemetry MAVSDK address <small>fixed launcher endpoint</small><input value={config.sitl.telemetry_address} readOnly /></label>
+            <label>Mission MAVSDK address <small>fixed launcher endpoint</small><input value={config.sitl.mission_address} readOnly /></label>
             <label>Backend detection URL<input value={config.sitl.backend_url} onChange={(e) => patch('sitl', { ...config.sitl, backend_url: e.target.value })} /></label>
             <label className={styles.checkbox}><input type="checkbox" checked={config.sitl.headless} onChange={(e) => patch('sitl', { ...config.sitl, headless: e.target.checked })} />Run Gazebo headless</label>
           </details>
-          <label>Control token <small>kept in this browser session only</small><input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" /></label>
+          <label>Remote control token <small>optional; leave blank when using this PC</small><input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" /></label>
           <div className={styles.actions}>
             <button className={styles.primary} disabled={busy || status?.action_in_progress} onClick={() => void action('start')}>Start System</button>
             <button disabled={busy || status?.action_in_progress} onClick={() => void action('stop')}>Stop System</button>
-            <button disabled={busy || status?.action_in_progress || !counts.failed} onClick={() => void action('restart-failed')}>Restart Failed Services</button>
+            <button disabled={busy || status?.action_in_progress || (!counts.failed && !status?.recovery_required)} onClick={() => void action('restart-failed')}>Recover Failed / Changed</button>
           </div>
         </div>
 

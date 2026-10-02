@@ -2,13 +2,14 @@ const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { LocalProcessRunner } = require("./process-runner");
-const { cloneDefaults, validateLauncherConfig } = require("./validation");
+const { cloneDefaults, migratePersistedLauncherConfig, validateLauncherConfig } = require("./validation");
 
 const SERVICE_NAMES = [
   "raspberry_pi", "camera", "database", "backend", "dashboard", "px4", "vehicle",
   "ai_detector", "evidence_pipeline", "telemetry", "mission_worker",
 ];
 const STATES = new Set(["stopped", "starting", "running", "waiting", "degraded", "failed"]);
+const SITL_PROCESS_NAMES = ["px4", "telemetry", "mission_worker"];
 
 function initialServices() {
   return Object.fromEntries(SERVICE_NAMES.map((name) => [name, {
@@ -28,6 +29,7 @@ class LauncherOrchestrator {
     repositoryHealth = async () => true,
     latestTelemetry = async () => null,
     sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    startupGraceMs = 750,
   }) {
     this.rootDir = rootDir;
     this.configPath = configPath ?? path.join(rootDir, "logs", "launcher-config.json");
@@ -37,6 +39,7 @@ class LauncherOrchestrator {
     this.repositoryHealth = repositoryHealth;
     this.latestTelemetry = latestTelemetry;
     this.sleep = sleep;
+    this.startupGraceMs = startupGraceMs;
     this.config = cloneDefaults();
     this.services = initialServices();
     this.systemState = "stopped";
@@ -44,12 +47,13 @@ class LauncherOrchestrator {
     this.ownedDatabase = false;
     this.ownedPi = false;
     this.actionPromise = null;
+    this.restartRequired = new Set();
     this.runner = runner ?? new LocalProcessRunner((...args) => this.log(...args));
   }
 
   async initialize() {
     try {
-      const stored = JSON.parse(await fs.readFile(this.configPath, "utf8"));
+      const stored = migratePersistedLauncherConfig(JSON.parse(await fs.readFile(this.configPath, "utf8")));
       const result = validateLauncherConfig(stored);
       if (result.success) this.config = result.data;
       else this.log("launcher", "stderr", `ignored invalid saved configuration: ${result.errors.join("; ")}`);
@@ -63,6 +67,7 @@ class LauncherOrchestrator {
     if (this.actionPromise) return { success: false, errors: ["cannot change configuration while a launcher action is running"] };
     const result = validateLauncherConfig(value);
     if (!result.success) return result;
+    this._recordConfigurationRestarts(this.config, result.data);
     this.config = result.data;
     await fs.mkdir(path.dirname(this.configPath), { recursive: true });
     await fs.writeFile(this.configPath, `${JSON.stringify(this.config, null, 2)}\n`, { mode: 0o600 });
@@ -83,6 +88,7 @@ class LauncherOrchestrator {
   executionEnvironment() {
     return this.config.vehicle.mode === "px4_sitl"
       && this.services.mission_worker.state === "running"
+      && this.runner.isRunning("mission_worker")
       && ["running", "degraded"].includes(this.systemState)
       ? "px4_sitl" : "unavailable";
   }
@@ -118,6 +124,7 @@ class LauncherOrchestrator {
       config: this.config,
       services: Object.values(this.services),
       logs: this.logs.slice(-120),
+      recovery_required: this.restartRequired.size > 0,
       safety: {
         physical_vehicle_monitor_only: this.config.vehicle.mode === "px4_hardware",
         mission_execution_enabled: this.executionEnvironment() === "px4_sitl",
@@ -147,9 +154,14 @@ class LauncherOrchestrator {
     try {
       await this._startDatabase();
       await this._refreshControlPlaneHealth();
+      if (this.config.vehicle.mode === "px4_hardware") {
+        await this._stopOwnedSitlProcesses("Disabled by physical monitor-only profile");
+      }
       await this._startPiServices();
       if (this.config.vehicle.mode === "px4_sitl") await this._startSitl();
-      else this._enforcePhysicalSafetyState();
+      else {
+        this._enforcePhysicalSafetyState();
+      }
       const failed = Object.values(this.services).some((service) => service.state === "failed");
       const degraded = Object.values(this.services).some((service) => ["degraded", "waiting"].includes(service.state));
       this.systemState = failed ? "failed" : degraded ? "degraded" : "running";
@@ -225,7 +237,10 @@ class LauncherOrchestrator {
     }
     this.setService("raspberry_pi", "running", "Authenticated Pi agent responded", false);
     this.ownedPi = true;
-    for (const name of ["camera", "ai_detector", "evidence_pipeline", "telemetry", "vehicle"]) {
+    const remoteNames = this.config.vehicle.mode === "px4_hardware"
+      ? ["camera", "ai_detector", "evidence_pipeline", "telemetry", "vehicle"]
+      : ["camera", "ai_detector", "evidence_pipeline"];
+    for (const name of remoteNames) {
       if (response.services?.[name]) {
         const remote = response.services[name];
         this.setService(name, remote.state, remote.message, false);
@@ -234,41 +249,65 @@ class LauncherOrchestrator {
   }
 
   async _startSitl() {
-    const sitl = this.config.sitl;
-    const wsl = ["-d", sitl.distribution];
-    this.setService("px4", "starting", "Launching PX4 SITL and Gazebo in WSL2", true);
-    this.runner.start("px4", "wsl.exe", [
-      ...wsl, "--cd", sitl.px4_path, "--exec", "env", `HEADLESS=${sitl.headless ? "1" : "0"}`, "make", "px4_sitl", "gz_x500",
-    ], { cwd: this.rootDir });
-    this.setService("px4", "running", "PX4 SITL process is running; awaiting vehicle telemetry", true);
-
-    const workerPrefix = [...wsl, "--cd", sitl.project_path, "--exec", "env",
-      "VEHICLE_PROVIDER=mavsdk", "VEHICLE_SOURCE=px4_sitl", `BACKEND_URL=${sitl.backend_url}`];
-    this.setService("telemetry", "starting", "Starting existing SITL telemetry worker", true);
-    this.runner.start("telemetry", "wsl.exe", [
-      ...workerPrefix, `MAVSDK_SYSTEM_ADDRESS=${sitl.telemetry_address}`,
-      ".venv-sitl/bin/python", "scripts/vehicle_telemetry.py",
-    ], { cwd: this.rootDir });
-    this.setService("telemetry", "running", "Existing telemetry worker launched", true);
-
-    this.setService("mission_worker", "starting", "Starting existing SITL-only mission worker", true);
-    this.runner.start("mission_worker", "wsl.exe", [
-      ...workerPrefix, `MAVSDK_SYSTEM_ADDRESS=${sitl.mission_address}`, `MISSION_MAVSDK_SYSTEM_ADDRESS=${sitl.mission_address}`,
-      ".venv-sitl/bin/python", "scripts/mission_worker.py",
-    ], { cwd: this.rootDir });
-    this.setService("mission_worker", "running", "SITL mission worker launched; physical sources remain rejected", true);
+    await this._startSitlProcess("px4");
+    await this._startSitlProcess("telemetry");
+    await this._startSitlProcess("mission_worker");
 
     this.setService("vehicle", "waiting", "Waiting for connected px4_sitl telemetry", true);
     for (let attempt = 0; attempt < 30; attempt += 1) {
+      const dead = this._markDeadOwnedSitlProcesses();
+      if (dead.length) {
+        this.setService("vehicle", "failed", `SITL unavailable because launcher-owned ${dead.join(", ")} exited`, true);
+        throw new Error(`SITL startup process exited: ${dead.join(", ")}`);
+      }
       const telemetry = await this.latestTelemetry();
-      if (telemetry?.connected && telemetry.vehicle_source === "px4_sitl") {
+      const age = telemetry?.timestamp ? (Date.now() - Date.parse(telemetry.timestamp)) / 1000 : Number.POSITIVE_INFINITY;
+      if (telemetry?.connected && telemetry.vehicle_source === "px4_sitl" && age <= 30) {
         this.setService("vehicle", "running", "PX4 SITL MAVLink telemetry connected", true);
         return;
       }
-      if (!this.runner.isRunning("px4")) break;
       await this.sleep(1000);
     }
     this.setService("vehicle", "degraded", "SITL processes run, but connected telemetry was not observed", true);
+  }
+
+  _sitlProcessDefinition(name) {
+    const sitl = this.config.sitl;
+    const wsl = ["-d", sitl.distribution];
+    const workerPrefix = [...wsl, "--cd", sitl.project_path, "--exec", "env",
+      "VEHICLE_PROVIDER=mavsdk", "VEHICLE_SOURCE=px4_sitl", `BACKEND_URL=${sitl.backend_url}`];
+    if (name === "px4") return {
+      args: [...wsl, "--cd", sitl.px4_path, "--exec", "env", `HEADLESS=${sitl.headless ? "1" : "0"}`, "make", "px4_sitl", "gz_x500"],
+      starting: "Launching PX4 SITL and Gazebo in WSL2",
+      running: "PX4 SITL process survived startup; awaiting vehicle telemetry",
+    };
+    if (name === "telemetry") return {
+      args: [...workerPrefix, `MAVSDK_SYSTEM_ADDRESS=${sitl.telemetry_address}`, ".venv-sitl/bin/python", "scripts/vehicle_telemetry.py"],
+      starting: "Starting existing SITL telemetry worker",
+      running: `Telemetry worker survived startup using ${sitl.telemetry_address}`,
+    };
+    if (name === "mission_worker") return {
+      args: [...workerPrefix, `MAVSDK_SYSTEM_ADDRESS=${sitl.mission_address}`, `MISSION_MAVSDK_SYSTEM_ADDRESS=${sitl.mission_address}`,
+        ".venv-sitl/bin/python", "scripts/mission_worker.py"],
+      starting: "Starting existing SITL-only mission worker",
+      running: "SITL mission worker survived startup; physical sources remain rejected",
+    };
+    throw new Error(`unknown SITL process: ${name}`);
+  }
+
+  async _startSitlProcess(name) {
+    const definition = this._sitlProcessDefinition(name);
+    if (this.restartRequired.has(name) && this.runner.isRunning(name)) await this.runner.stop(name);
+    this.setService(name, "starting", definition.starting, true);
+    this.runner.start(name, "wsl.exe", definition.args, { cwd: this.rootDir });
+    await this.sleep(this.startupGraceMs);
+    if (!this.runner.isRunning(name)) {
+      const detail = this.runner.getStatus?.(name)?.detail ?? "process exited during startup";
+      this.setService(name, "failed", `Launcher-owned process did not survive startup: ${detail}`, true);
+      throw new Error(`${name} failed during startup: ${detail}`);
+    }
+    this.restartRequired.delete(name);
+    this.setService(name, "running", definition.running, true);
   }
 
   _enforcePhysicalSafetyState() {
@@ -280,12 +319,16 @@ class LauncherOrchestrator {
   }
 
   async _refreshRuntimeHealth() {
+    let deadSitl = [];
     const needsPi = this.config.camera.mode !== "none" || this.config.vehicle.mode === "px4_hardware";
     if (needsPi && this.piAgentToken.length >= 32) {
       try {
         const remote = await this._piRequest("/v1/health", "GET");
         this.setService("raspberry_pi", "running", "Authenticated Pi agent health check passed", false);
-        for (const name of ["camera", "ai_detector", "evidence_pipeline", "telemetry"]) {
+        const remoteNames = this.config.vehicle.mode === "px4_hardware"
+          ? ["camera", "ai_detector", "evidence_pipeline", "telemetry"]
+          : ["camera", "ai_detector", "evidence_pipeline"];
+        for (const name of remoteNames) {
           if (remote.services?.[name]) this.setService(name, remote.services[name].state, remote.services[name].message, false);
         }
       } catch (error) {
@@ -293,11 +336,13 @@ class LauncherOrchestrator {
       }
     }
     if (this.config.vehicle.mode === "px4_sitl") {
-      for (const name of ["px4", "telemetry", "mission_worker"]) {
-        if (this.services[name].owned && !this.runner.isRunning(name)) this.setService(name, "failed", "Launcher-owned process exited", true);
+      deadSitl = this._markDeadOwnedSitlProcesses();
+      if (deadSitl.length) {
+        this.setService("vehicle", "failed", `SITL unavailable because launcher-owned ${deadSitl.join(", ")} exited`, true);
       }
     }
     try {
+      if (deadSitl.length) throw new Error("launcher-owned SITL process is not running");
       const telemetry = await this.latestTelemetry();
       const age = telemetry?.timestamp ? (Date.now() - Date.parse(telemetry.timestamp)) / 1000 : Number.POSITIVE_INFINITY;
       const expected = this.config.vehicle.mode;
@@ -307,7 +352,7 @@ class LauncherOrchestrator {
         this.setService("vehicle", "degraded", "Vehicle telemetry is disconnected, stale, or from a different source", this.services.vehicle.owned);
       }
     } catch (error) {
-      this.setService("vehicle", "degraded", `Vehicle health query failed: ${error.message}`, this.services.vehicle.owned);
+      if (!deadSitl.length) this.setService("vehicle", "degraded", `Vehicle health query failed: ${error.message}`, this.services.vehicle.owned);
     }
     const states = Object.values(this.services).map((service) => service.state);
     this.systemState = states.includes("failed") ? "failed" : states.some((state) => ["waiting", "degraded"].includes(state)) ? "degraded" : "running";
@@ -316,23 +361,27 @@ class LauncherOrchestrator {
   async _stop() {
     this.systemState = "starting";
     this.log("launcher", "system", "stopping launcher-owned runtime services");
+    const errors = [];
     try {
       if (this.ownedPi && this.piAgentToken.length >= 32) {
-        await this._piRequest("/v1/system/stop", "POST", {});
-        this.ownedPi = false;
+        try {
+          await this._piRequest("/v1/system/stop", "POST", {});
+          this.ownedPi = false;
+        } catch (error) { errors.push(`Pi stop: ${error.message}`); }
       }
-      for (const name of ["mission_worker", "telemetry", "px4"]) {
-        if (this.services[name].owned) await this.runner.stop(name);
-        this.setService(name, "stopped", "Launcher-owned process stopped", false);
-      }
+      await this._stopOwnedSitlProcesses("Launcher-owned process stopped", errors);
       for (const name of ["camera", "ai_detector", "evidence_pipeline", "vehicle", "raspberry_pi"]) {
         this.setService(name, "stopped", "Launcher-owned remote service stopped", false);
       }
       if (this.ownedDatabase) {
-        await this.runner.run("docker", ["compose", "stop", "database"], { cwd: this.rootDir, name: "database" });
-        this.ownedDatabase = false;
-        this.setService("database", "stopped", "Launcher-started database stopped", false);
+        try {
+          await this.runner.run("docker", ["compose", "stop", "database"], { cwd: this.rootDir, name: "database" });
+          this.ownedDatabase = false;
+          this.setService("database", "stopped", "Launcher-started database stopped", false);
+        } catch (error) { errors.push(`database stop: ${error.message}`); }
       }
+      this.restartRequired.clear();
+      if (errors.length) throw new Error(errors.join("; "));
       this.systemState = "stopped";
     } catch (error) {
       this.systemState = "failed";
@@ -341,10 +390,56 @@ class LauncherOrchestrator {
   }
 
   async _restartFailed() {
+    const dead = this.config.vehicle.mode === "px4_sitl" ? this._markDeadOwnedSitlProcesses() : [];
     const failed = Object.values(this.services).filter((service) => service.state === "failed").map((service) => service.name);
-    this.log("launcher", "system", `restart requested for failed services: ${failed.join(", ") || "none"}`);
-    if (!failed.length) return;
+    const targets = [...new Set([...dead, ...this.restartRequired, ...failed.filter((name) => SITL_PROCESS_NAMES.includes(name))])];
+    this.log("launcher", "system", `recovery requested for: ${[...new Set([...targets, ...failed])].join(", ") || "none"}`);
+    if (!targets.length && !failed.length) return;
+    for (const name of targets) {
+      await this.runner.stop(name);
+      this.setService(name, "stopped", "Cleared failed launcher-owned process before recovery", false);
+    }
     await this._start();
+  }
+
+  _recordConfigurationRestarts(previous, next) {
+    if (!SITL_PROCESS_NAMES.some((name) => this.services[name].owned || this.runner.isRunning(name))) return;
+    const affected = new Set();
+    if (previous.vehicle.mode !== next.vehicle.mode || previous.sitl.distribution !== next.sitl.distribution) {
+      SITL_PROCESS_NAMES.forEach((name) => affected.add(name));
+    }
+    if (previous.sitl.px4_path !== next.sitl.px4_path || previous.sitl.headless !== next.sitl.headless) affected.add("px4");
+    for (const field of ["project_path", "backend_url", "telemetry_address", "mission_address"]) {
+      if (previous.sitl[field] !== next.sitl[field]) {
+        affected.add("telemetry");
+        affected.add("mission_worker");
+      }
+    }
+    for (const name of affected) {
+      this.restartRequired.add(name);
+      if (this.services[name].owned) this.setService(name, "degraded", "Configuration changed; restart required to apply it", true);
+    }
+  }
+
+  _markDeadOwnedSitlProcesses() {
+    const dead = [];
+    for (const name of SITL_PROCESS_NAMES) {
+      if (!this.services[name].owned || this.runner.isRunning(name)) continue;
+      const detail = this.runner.getStatus?.(name)?.detail ?? "process is not running";
+      this.setService(name, "failed", `Launcher-owned process exited: ${detail}`, true);
+      dead.push(name);
+    }
+    return dead;
+  }
+
+  async _stopOwnedSitlProcesses(message, errors = []) {
+    for (const name of [...SITL_PROCESS_NAMES].reverse()) {
+      if (this.services[name].owned) {
+        try { await this.runner.stop(name); } catch (error) { errors.push(`${name} stop: ${error.message}`); }
+      }
+      this.restartRequired.delete(name);
+      this.setService(name, "stopped", message, false);
+    }
   }
 
   async _piRequest(endpoint, method, body) {
@@ -360,4 +455,4 @@ class LauncherOrchestrator {
   }
 }
 
-module.exports = { LauncherOrchestrator, SERVICE_NAMES };
+module.exports = { LauncherOrchestrator, SERVICE_NAMES, SITL_PROCESS_NAMES };

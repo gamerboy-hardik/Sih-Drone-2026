@@ -97,6 +97,7 @@ export interface LauncherConfig {
 export interface LauncherStatus {
   system_state: LauncherServiceState;
   action_in_progress: boolean;
+  recovery_required: boolean;
   execution_environment: 'px4_sitl' | 'unavailable';
   config: LauncherConfig;
   services: { name: string; state: LauncherServiceState; message: string; updated_at: string; owned: boolean }[];

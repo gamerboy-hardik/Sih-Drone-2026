@@ -88,12 +88,12 @@ $env:DATABASE_URL='postgresql://disaster:local-development-only@127.0.0.1:55432/
 npm.cmd --prefix backend start
 ```
 
-In the environment that receives UDP 14540:
+In the environment that receives the known-working telemetry stream on UDP 14550:
 
 ```bash
 export VEHICLE_PROVIDER=mavsdk
 export VEHICLE_SOURCE=px4_sitl
-export MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14540
+export MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14550
 export BACKEND_URL=http://WINDOWS_PC_IP:3000/api/detections
 python3 scripts/vehicle_telemetry.py --count 3
 ```
@@ -114,7 +114,7 @@ cd /home/trushal/Disaster
 source .venv/bin/activate
 export VEHICLE_PROVIDER=mavsdk
 export VEHICLE_SOURCE=px4_sitl
-export MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14540
+export MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14550
 export BACKEND_URL=http://WINDOWS_PC_IP:3000/api/detections
 python ai/person_detection.py
 ```
@@ -155,7 +155,7 @@ cd ~/PX4-Autopilot
 HEADLESS=1 make px4_sitl gz_x500
 ```
 
-Wait for PX4 to report that the simulator is ready. The proven onboard MAVLink stream targets UDP 14540.
+Wait for PX4 to report that the simulator is ready. In the validated concurrent setup, PX4 owns UDP 18570 and sends telemetry to 14550; PX4 also sends its 14580 stream to the mission worker on 14540.
 
 ### 3. WSL terminal 2 — mission worker
 
@@ -191,14 +191,22 @@ Invoke-RestMethod 'http://127.0.0.1:3000/api/telemetry?limit=3' | ConvertTo-Json
 
 ### Concurrent live telemetry
 
-Do not start two MAVSDK processes on the same UDP listen port. For simultaneous `scripts/vehicle_telemetry.py` and mission execution, add a second PX4 MAVLink UDP stream targeting port `14541` (using the reviewed PX4 `mavlink start` configuration for the running SITL version), then set:
+Do not start two MAVSDK processes on the same UDP listen port. The known-working PX4 configuration already provides separate streams. Run telemetry with:
+
+```bash
+export MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14550
+python scripts/vehicle_telemetry.py
+```
+
+Run the mission worker separately with:
 
 ```bash
 export MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14540
-export MISSION_MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14541
+export MISSION_MAVSDK_SYSTEM_ADDRESS=udpin://0.0.0.0:14540
+python scripts/mission_worker.py
 ```
 
-Run the telemetry process with the first address and the mission worker with the second. If a second stream has not been configured and verified, run the mission worker alone on 14540; do not rely on UDP port sharing. Existing database telemetry remains intact, but the aircraft marker will become stale until telemetry sampling resumes.
+The launcher fixes and validates these two endpoints. It rejects truncated or low ports such as `udpin://0.0.0.0:1`; do not rely on UDP port sharing.
 
 Stop the worker with `Ctrl+C`; if a mission is active, its cancellation path attempts pause → RTL. Still verify the aircraft state in Gazebo/PX4 rather than treating process exit as proof of a safe terminal state.
 

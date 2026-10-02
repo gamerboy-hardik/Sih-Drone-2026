@@ -16,6 +16,8 @@ coverage/
 logs/*.jsonl
 logs/*.sqlite3*
 logs/evidence/*
+logs/launcher/
+logs/launcher-config.json
 !logs/.gitkeep
 !logs/evidence/.gitkeep
 
@@ -27,6 +29,7 @@ models/*.onnx
 .env
 .env.*
 !.env.example
+config/launcher-secrets.env
 
 # Editors / OS
 .DS_Store

@@ -47,6 +47,8 @@ class TelemetryTests(unittest.TestCase):
             self.outbox, "http://127.0.0.1:1/api/detections", timeout=0.05, now=failed_at
         )
         self.assertEqual((result.attempted, result.failed), (1, 1))
+        self.assertTrue(result.last_error)
+        self.assertNotIn("/api/detections", result.last_error)
         self.assertEqual(self.outbox.pending(now=failed_at), [])
 
     def test_successful_delivery_marks_event(self):

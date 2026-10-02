@@ -3,6 +3,7 @@ const { MemoryDetectionRepository } = require("./repositories/memory-detections"
 const { PostgresDetectionRepository } = require("./repositories/postgres-detections");
 const path = require("node:path");
 const { LauncherOrchestrator } = require("./launcher/orchestrator");
+const { loadLauncherSecrets } = require("./launcher/secrets");
 
 const port = Number.parseInt(process.env.PORT ?? "3000", 10);
 const host = process.env.HOST ?? "0.0.0.0";
@@ -17,6 +18,12 @@ if (!process.env.DATABASE_URL) console.warn("DATABASE_URL is unset; detections w
 
 async function main() {
   const rootDir = path.resolve(__dirname, "../..");
+  try {
+    const secretState = loadLauncherSecrets(rootDir);
+    if (secretState.loaded) console.log(`Loaded launcher credentials from ${secretState.path}`);
+  } catch (error) {
+    console.warn(`Launcher credential file could not be loaded (${error.code ?? error.name}); Pi control will remain disabled until access is fixed.`);
+  }
   const orchestrator = await new LauncherOrchestrator({
     rootDir,
     repositoryHealth: () => repository.health(),

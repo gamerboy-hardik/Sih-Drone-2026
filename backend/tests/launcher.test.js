@@ -2,19 +2,37 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const os = require("node:os");
 const path = require("node:path");
+const fs = require("node:fs/promises");
 const { LauncherOrchestrator } = require("../src/launcher/orchestrator");
-const { cloneDefaults, validateLauncherConfig } = require("../src/launcher/validation");
+const { LocalProcessRunner } = require("../src/launcher/process-runner");
+const {
+  SITL_MISSION_ADDRESS, SITL_TELEMETRY_ADDRESS, cloneDefaults, validateLauncherConfig,
+} = require("../src/launcher/validation");
+const { loadLauncherSecrets, parseSecretEnvironment } = require("../src/launcher/secrets");
 
 class FakeRunner {
-  constructor() { this.started = []; this.ran = []; this.stopped = []; }
+  constructor({ failOnStart = [] } = {}) {
+    this.started = []; this.ran = []; this.stopped = [];
+    this.running = new Set(); this.details = new Map(); this.failOnStart = new Set(failOnStart);
+  }
   async run(command, args) { this.ran.push({ command, args }); return { stdout: "", stderr: "" }; }
-  start(name, command, args) { this.started.push({ name, command, args }); return { exitCode: null }; }
-  isRunning() { return true; }
-  async stop(name) { this.stopped.push(name); return true; }
+  start(name, command, args) {
+    if (this.running.has(name)) return { exitCode: null };
+    this.started.push({ name, command, args });
+    if (this.failOnStart.has(name)) this.details.set(name, "exit code 7");
+    else { this.running.add(name); this.details.set(name, "running"); }
+    return { exitCode: this.running.has(name) ? null : 7 };
+  }
+  isRunning(name) { return this.running.has(name); }
+  getStatus(name) { return { known: this.details.has(name), running: this.isRunning(name), detail: this.details.get(name) ?? "not registered" }; }
+  async stop(name) { this.stopped.push(name); this.running.delete(name); this.details.delete(name); return true; }
+  exit(name, detail = "exit code 9") { this.running.delete(name); this.details.set(name, detail); }
 }
 
 function harness(overrides = {}) {
-  const runner = new FakeRunner();
+  const runner = overrides.runner ?? new FakeRunner();
+  const options = { ...overrides };
+  delete options.runner;
   const fetchImpl = async (url) => {
     if (String(url).includes(":8765")) return { ok: true, status: 200, json: async () => ({ services: {
       camera: { state: "waiting", message: "No-camera simulation selected" },
@@ -28,13 +46,17 @@ function harness(overrides = {}) {
   return { runner, orchestrator: new LauncherOrchestrator({
     rootDir: path.join(os.tmpdir(), "disaster-launcher-test"), runner, fetchImpl,
     piAgentToken: "p".repeat(32), repositoryHealth: async () => true,
-    latestTelemetry: async () => ({ connected: true, vehicle_source: "px4_sitl" }), sleep: async () => {},
-    ...overrides,
+    latestTelemetry: async () => ({ connected: true, vehicle_source: "px4_sitl", timestamp: new Date().toISOString() }), sleep: async () => {},
+    ...options,
   }) };
 }
 
 test("launcher configuration validates fixed camera and vehicle profiles", () => {
-  assert.equal(validateLauncherConfig(cloneDefaults()).success, true);
+  const defaults = cloneDefaults();
+  assert.equal(validateLauncherConfig(defaults).success, true);
+  assert.equal(defaults.sitl.distribution, "Ubuntu-24.04");
+  assert.equal(defaults.sitl.px4_path, "/home/paltr/PX4-Autopilot");
+  assert.equal(defaults.sitl.project_path, "/mnt/c/Users/paltr/OneDrive/Dokumen/New project/Disaster");
   const invalid = cloneDefaults();
   invalid.camera.mode = "shell";
   invalid.vehicle.system_address = "bash -c arm";
@@ -42,15 +64,188 @@ test("launcher configuration validates fixed camera and vehicle profiles", () =>
   assert.equal(result.success, false);
   assert.match(result.errors.join(" "), /camera.mode/);
   assert.match(result.errors.join(" "), /system_address/);
+  const unsafePort = cloneDefaults();
+  unsafePort.vehicle.system_address = "udpin://0.0.0.0:1";
+  assert.equal(validateLauncherConfig(unsafePort).success, false);
+  const wrongTelemetryPort = cloneDefaults();
+  wrongTelemetryPort.sitl.telemetry_address = "udpin://0.0.0.0:1";
+  assert.match(validateLauncherConfig(wrongTelemetryPort).errors.join(" "), /14550/);
+});
+
+test("local runner records early exit diagnostics and clears owned registry on stop", async () => {
+  const runner = new LocalProcessRunner();
+  const failed = runner.start("early-exit", process.execPath, ["-e", "process.exit(7)"]);
+  await new Promise((resolve) => failed.once("exit", resolve));
+  assert.equal(runner.isRunning("early-exit"), false);
+  assert.match(runner.getStatus("early-exit").detail, /exit code 7/);
+
+  const first = runner.start("restartable", process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  assert.equal(runner.isRunning("restartable"), true);
+  await runner.stop("restartable");
+  assert.equal(runner.getStatus("restartable").known, false);
+  const second = runner.start("restartable", process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  assert.notEqual(second.pid, first.pid);
+  await runner.stop("restartable");
 });
 
 test("SITL profile starts existing PX4, telemetry and mission workers", async () => {
   const { runner, orchestrator } = harness();
+  const config = cloneDefaults();
+  config.sitl.backend_url = "http://192.168.1.9:3000/api/detections";
+  assert.equal((await orchestrator.saveConfig(config)).success, true);
   orchestrator.startSystem();
   await orchestrator.waitForIdle();
   assert.deepEqual(runner.started.map((entry) => entry.name), ["px4", "telemetry", "mission_worker"]);
+  const telemetry = runner.started.find((entry) => entry.name === "telemetry");
+  const mission = runner.started.find((entry) => entry.name === "mission_worker");
+  assert.equal(telemetry.args.includes(`MAVSDK_SYSTEM_ADDRESS=${SITL_TELEMETRY_ADDRESS}`), true);
+  assert.equal(mission.args.includes(`MAVSDK_SYSTEM_ADDRESS=${SITL_MISSION_ADDRESS}`), true);
+  assert.equal(mission.args.includes(`MAVSDK_SYSTEM_ADDRESS=${SITL_TELEMETRY_ADDRESS}`), false);
+  assert.equal(telemetry.args.includes("BACKEND_URL=http://192.168.1.9:3000/api/detections"), true);
+  assert.equal(mission.args.includes("BACKEND_URL=http://192.168.1.9:3000/api/detections"), true);
   assert.equal(orchestrator.executionEnvironment(), "px4_sitl");
   assert.equal(orchestrator.snapshot().system_state, "degraded"); // no-camera services are intentionally waiting
+});
+
+test("SITL process is not marked running when the spawned child exits during startup", async () => {
+  const runner = new FakeRunner({ failOnStart: ["telemetry"] });
+  const { orchestrator } = harness({ runner });
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  assert.equal(orchestrator.services.telemetry.state, "failed");
+  assert.match(orchestrator.services.telemetry.message, /did not survive startup.*exit code 7/i);
+  assert.equal(runner.started.some((entry) => entry.name === "mission_worker"), false);
+  assert.doesNotMatch(orchestrator.services.vehicle.message, /processes run, but connected telemetry/i);
+});
+
+test("runtime health detects a dead owned SITL process despite stale running state", async () => {
+  const { runner, orchestrator } = harness();
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  runner.exit("telemetry", "exit code 9");
+  orchestrator.setService("telemetry", "running", "stale UI state", true);
+  await orchestrator._refreshRuntimeHealth();
+  assert.equal(orchestrator.services.telemetry.state, "failed");
+  assert.match(orchestrator.services.telemetry.message, /exit code 9/);
+  assert.equal(orchestrator.services.vehicle.state, "failed");
+});
+
+test("Pi SITL health cannot overwrite the launcher-owned WSL telemetry card", async () => {
+  const { orchestrator } = harness();
+  const config = cloneDefaults();
+  config.camera.mode = "network";
+  config.camera.url = "http://127.0.0.1:8080/video";
+  await orchestrator.saveConfig(config);
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  await orchestrator._refreshRuntimeHealth();
+  assert.equal(orchestrator.services.telemetry.state, "running");
+  assert.doesNotMatch(orchestrator.services.telemetry.message, /managed in WSL/i);
+});
+
+test("Pi telemetry status remains authoritative in physical monitor-only mode", async () => {
+  const { orchestrator } = harness();
+  const config = cloneDefaults();
+  config.vehicle.mode = "px4_hardware";
+  config.camera.mode = "none";
+  await orchestrator.saveConfig(config);
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  await orchestrator._refreshRuntimeHealth();
+  assert.equal(orchestrator.services.telemetry.state, "running");
+  assert.match(orchestrator.services.telemetry.message, /Telemetry process started/);
+  assert.equal(orchestrator.services.mission_worker.state, "stopped");
+});
+
+test("configuration recovery restarts only affected workers with the current backend URL", async () => {
+  const { runner, orchestrator } = harness();
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  const updated = structuredClone(orchestrator.config);
+  updated.sitl.backend_url = "http://192.168.1.9:3000/api/detections";
+  await orchestrator.saveConfig(updated);
+  assert.equal(orchestrator.snapshot().recovery_required, true);
+  assert.equal(orchestrator.services.telemetry.state, "degraded");
+  orchestrator.restartFailed(); await orchestrator.waitForIdle();
+  assert.equal(runner.started.filter((entry) => entry.name === "px4").length, 1);
+  assert.equal(runner.started.filter((entry) => entry.name === "telemetry").length, 2);
+  assert.equal(runner.started.filter((entry) => entry.name === "mission_worker").length, 2);
+  const freshWorkers = runner.started.slice(-2);
+  for (const worker of freshWorkers) assert.equal(worker.args.includes("BACKEND_URL=http://192.168.1.9:3000/api/detections"), true);
+});
+
+test("recovery restarts a dead owned worker even when its UI state says waiting", async () => {
+  const { runner, orchestrator } = harness();
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  runner.exit("telemetry", "exit code 9");
+  orchestrator.setService("telemetry", "waiting", "stale waiting state", true);
+  orchestrator.restartFailed(); await orchestrator.waitForIdle();
+  assert.equal(runner.started.filter((entry) => entry.name === "telemetry").length, 2);
+  assert.equal(runner.started.filter((entry) => entry.name === "px4").length, 1);
+  assert.equal(runner.started.filter((entry) => entry.name === "mission_worker").length, 1);
+  assert.equal(orchestrator.services.telemetry.state, "running");
+});
+
+test("persisted legacy endpoint values migrate without losing Pi configuration", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "launcher-config-migration-"));
+  try {
+    const configPath = path.join(directory, "launcher-config.json");
+    const config = cloneDefaults();
+    config.pi.base_url = "http://192.168.1.77:8765";
+    config.sitl.telemetry_address = "udpin://0.0.0.0:1";
+    await fs.writeFile(configPath, JSON.stringify(config));
+    const { orchestrator } = harness({ rootDir: directory, configPath });
+    await orchestrator.initialize();
+    assert.equal(orchestrator.config.pi.base_url, "http://192.168.1.77:8765");
+    assert.equal(orchestrator.config.sitl.telemetry_address, SITL_TELEMETRY_ADDRESS);
+    assert.equal(orchestrator.config.sitl.mission_address, SITL_MISSION_ADDRESS);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("persistent launcher secret file is authoritative over stale shell exports", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "launcher-secret-test-"));
+  try {
+    const secretDir = path.join(directory, "config");
+    await fs.mkdir(secretDir);
+    const token = "p".repeat(43);
+    await fs.writeFile(path.join(secretDir, "launcher-secrets.env"), `PI_AGENT_TOKEN=${token}\n`);
+    const environment = {};
+    const state = loadLauncherSecrets(directory, environment);
+    assert.equal(state.loaded, true);
+    assert.equal(environment.PI_AGENT_TOKEN, token);
+    environment.PI_AGENT_TOKEN = "e".repeat(43); // Simulates the old manual-export workflow.
+    loadLauncherSecrets(directory, environment);
+    assert.equal(environment.PI_AGENT_TOKEN, token);
+    assert.throws(() => parseSecretEnvironment("PI_AGENT_TOKEN=short\n"), /at least 32/);
+    assert.throws(() => parseSecretEnvironment(`UNKNOWN_SECRET=${token}\n`), /unsupported/);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Windows installer uses ordinary icacls DACL hardening without privileged SACL APIs", async () => {
+  const installer = await fs.readFile(path.resolve(__dirname, "../../scripts/install_launcher.ps1"), "utf8");
+  assert.match(installer, /icacls\.exe/);
+  assert.match(installer, /\/inheritance:r/);
+  assert.match(installer, /\/grant:r/);
+  assert.doesNotMatch(installer, /Set-Acl|SeSecurityPrivilege/);
+  assert.match(installer, /setup will continue/i);
+  assert.doesNotMatch(installer, /Write-(?:Host|Output)[^\r\n]*\$Token/i);
+});
+
+test("Pi credential is sent only as authorization and never copied into launcher logs", async () => {
+  const token = "s".repeat(43);
+  const fetchImpl = async (url, options = {}) => {
+    if (String(url).includes(":8765")) {
+      assert.equal(options.headers.authorization, `Bearer ${token}`);
+      return { ok: false, status: 401, json: async () => ({ error: "authorization_required" }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { orchestrator } = harness({ fetchImpl, piAgentToken: token });
+  const config = cloneDefaults();
+  config.camera.mode = "network";
+  config.camera.url = "http://127.0.0.1:8080/video";
+  await orchestrator.saveConfig(config);
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  assert.equal(JSON.stringify(orchestrator.logs).includes(token), false);
 });
 
 test("physical Pixhawk startup is monitor-only and cannot start a mission or flight command", async () => {
@@ -75,7 +270,12 @@ test("stop terminates only launcher-owned SITL processes", async () => {
   orchestrator.startSystem(); await orchestrator.waitForIdle();
   orchestrator.stopSystem(); await orchestrator.waitForIdle();
   assert.deepEqual(runner.stopped, ["mission_worker", "telemetry", "px4"]);
+  assert.deepEqual([...runner.running], []);
   assert.equal(orchestrator.snapshot().system_state, "stopped");
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  assert.deepEqual(runner.started.map((entry) => entry.name), [
+    "px4", "telemetry", "mission_worker", "px4", "telemetry", "mission_worker",
+  ]);
 });
 
 test("control mutations require loopback or a constant-time bearer token", () => {

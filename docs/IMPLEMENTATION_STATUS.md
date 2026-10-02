@@ -53,6 +53,35 @@ No present file is evidence of a successful test on the freshly reflashed Pi.
 - `git diff --check`, Python compilation, and both PowerShell launcher-script parses passed.
 - No Raspberry Pi, Hawkeye, Android phone, WSL PX4/Gazebo, physical Pixhawk, GPS, motors, or real flight was exercised in this verification. Those distributed endpoints still require the documented manual setup/validation.
 
+## Launcher credential and endpoint cleanup — 2026-10-03
+
+- Added a one-time Windows installer that generates a persistent 256-bit Pi-agent credential, stores it only in ignored local configuration, transfers it over SSH without putting it in the command line, and invokes the fixed Pi installer.
+- Added a systemd service and installer for boot-time Pi-agent startup using root-owned mode-`0600` `/etc/disaster-drone/pi-agent.env`. The installer and unit were syntax/configuration reviewed, but were not installed on or tested against a real Pi in this run.
+- The Windows backend automatically loads the persistent credential. A stale manual `PI_AGENT_TOKEN` shell export is deliberately superseded by the local secret file so both sides remain matched.
+- SITL telemetry and mission endpoints are now fixed and exactly validated as `14550` and `14540`. The UI fields are read-only, legacy bad saved endpoints are migrated while preserving the Pi address, low port `1` is rejected, and process-plan tests assert the exact WSL arguments.
+- Physical Pixhawk startup remains monitor-only and continues to start no autonomous mission worker or flight command.
+- Python suite with live PostgreSQL/PostGIS: **57 passed, 0 failed, 0 skipped**. Backend unit/API/launcher suite: **28 passed, 0 failed, 0 skipped**. Live PostgreSQL/PostGIS suite: **12 passed, 0 failed, 0 skipped**.
+- Dashboard ESLint: **0 errors, 1 pre-existing `<img>` warning**. Next.js production build/typecheck: **passed**, all 12 routes generated.
+
+## Launcher runtime lifecycle hardening — 2026-10-03
+
+- WSL launcher services now require child-process survival before becoming `running`; early exit code and last output are retained for the launcher status/log view.
+- Stop clears only launcher-owned process records. Start after stop launches fresh children, while targeted recovery restarts dead/configuration-stale workers and reuses healthy owned workers.
+- Saving a changed WSL backend URL marks telemetry and mission workers for recovery. Both new workers receive the exact configured URL; no universal Windows IP is hard-coded.
+- Pi health can no longer overwrite the WSL telemetry card in SITL mode. Physical mode continues to accept Pi telemetry and remains monitor-only with no mission worker or flight command.
+- MAVSDK connection and telemetry delivery exceptions now emit deduplicated nonfatal diagnostics. Pi detector launches enable unbuffered output and Python fault handling and point failures to `logs/launcher/pi-ai_detector.log`.
+- Windows secret ACL hardening now uses ordinary `icacls` DACL operations and remains nonfatal if the filesystem refuses optional hardening.
+- Python suite with live PostgreSQL/PostGIS: **58 passed, 0 failed, 0 skipped**. Backend unit/API/launcher suite: **37 passed, 0 failed, 0 skipped**. Live PostgreSQL/PostGIS suite: **12 passed, 0 failed, 0 skipped**.
+- Dashboard ESLint: **0 errors, 1 pre-existing `<img>` warning**. Next.js production build/typecheck: **passed**, all 12 routes generated. Node, PowerShell, and installer shell syntax checks plus `git diff --check` passed.
+- User runtime validation confirmed fresh launcher-owned PX4, telemetry, and mission-worker processes, the configured LAN backend URL, MAVSDK telemetry on `14550`, connected real SITL telemetry at the backend, and correct Pi/WSL health ownership. No physical vehicle, motors, or flight action was exercised.
+
+## Headless Pi detector — 2026-10-03
+
+- The detector GUI path is now explicitly controlled by `DISASTER_HEADLESS`/`DISASTER_PREVIEW`. Headless execution completely skips `cv2.imshow`, `cv2.waitKey`, and `cv2.destroyAllWindows`; inference, bounding-box annotation, evidence encoding, durable outbox insertion, and delivery are unchanged.
+- The authenticated Pi agent sets `DISASTER_HEADLESS=1` for every detector process, preventing Qt/XCB initialization under `disaster-pi-agent.service`. Manual preview remains available explicitly with `DISASTER_PREVIEW=1`.
+- Full Python suite with live PostgreSQL/PostGIS: **62 passed, 0 failed, 0 skipped**. Tests cover headless GUI exclusion, inference/evidence orchestration, explicit interactive preview, and the Pi-agent environment contract.
+- This headless correction is automated-test verified on Windows. Synchronizing the two Pi runtime files and repeating a real Pi detector start remains required; no OpenCV, ONNX Runtime, NumPy, model, or ML dependency was changed.
+
 ## PX4 SITL software-layer verification — 2026-09-28
 
 - Added a default-off vehicle provider boundary, optional MAVSDK-gRPC adapter, freshness validation, reconnect design, and clean null behavior.

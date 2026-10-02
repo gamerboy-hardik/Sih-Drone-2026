@@ -63,7 +63,7 @@ def build_process_specs(config: dict, project_root: Path, python: str = sys.exec
     specs: list[ProcessSpec] = []
     if camera["mode"] != "none":
         source = camera["device"] if camera["mode"] == "v4l2" else camera["url"]
-        env = {**common, "CAMERA_DEVICE": source}
+        env = {**common, "CAMERA_DEVICE": source, "DISASTER_HEADLESS": "1"}
         if vehicle["mode"] == "px4_hardware":
             env.update({
                 "VEHICLE_PROVIDER": "mavsdk",
@@ -97,6 +97,7 @@ class PiServiceManager:
         self.probe = probe or self._probe_url
         self.processes: dict[str, subprocess.Popen] = {}
         self.log_handles: dict[str, object] = {}
+        self.log_paths: dict[str, Path] = {}
         self.services = self._initial_services()
         self.lock = threading.Lock()
 
@@ -156,7 +157,8 @@ class PiServiceManager:
     def status(self) -> dict:
         for name, process in self.processes.items():
             if process.poll() is not None and self.services[name]["state"] == "running":
-                self._set(name, "failed", f"Process exited with code {process.returncode}")
+                log_path = self.log_paths.get(name, self.root / "logs" / "launcher" / f"pi-{name}.log")
+                self._set(name, "failed", f"Process exited with code {process.returncode}; inspect {log_path}")
         evidence = self._evidence_counts()
         if evidence and self.services["evidence_pipeline"]["state"] == "running":
             self.services["evidence_pipeline"]["message"] = (
@@ -194,15 +196,17 @@ class PiServiceManager:
             old_handle.close()
         log_dir = self.root / "logs" / "launcher"
         log_dir.mkdir(parents=True, exist_ok=True)
-        handle = (log_dir / f"pi-{spec.name}.log").open("a", encoding="utf-8")
-        environment = {**os.environ, **spec.env}
+        log_path = log_dir / f"pi-{spec.name}.log"
+        handle = log_path.open("a", encoding="utf-8")
+        environment = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONFAULTHANDLER": "1", **spec.env}
         process = self.popen(
             list(spec.argv), cwd=self.root, env=environment, stdout=handle, stderr=subprocess.STDOUT,
             start_new_session=True,
         )
         self.processes[spec.name] = process
         self.log_handles[spec.name] = handle
-        self._set(spec.name, "running", f"Started PID {process.pid}")
+        self.log_paths[spec.name] = log_path
+        self._set(spec.name, "running", f"Started PID {process.pid}; log: {log_path}")
 
     def _evidence_counts(self) -> dict | None:
         database = self.root / "logs" / "outbox.sqlite3"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 
 try:
@@ -12,6 +13,8 @@ except ImportError:  # Supports direct execution: python ai/person_detection.py
 from .delivery import deliver_telemetry_pending
 from .event import TelemetryEvent
 from .outbox import TelemetryOutbox
+
+logger = logging.getLogger(__name__)
 
 
 class TelemetryReporter:
@@ -31,6 +34,8 @@ class TelemetryReporter:
         self.state_max_age_seconds = max(0.1, state_max_age_seconds)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._last_delivery_error: str | None = None
+        self._last_runtime_error: str | None = None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -49,14 +54,29 @@ class TelemetryReporter:
             self.provider.snapshot(), max_age_seconds=self.state_max_age_seconds
         )
         self.outbox.enqueue(event)
-        deliver_telemetry_pending(self.outbox, self.backend_url)
+        delivery = deliver_telemetry_pending(self.outbox, self.backend_url)
+        if delivery.failed:
+            signature = delivery.last_error or "unknown delivery failure"
+            if signature != self._last_delivery_error:
+                logger.warning(
+                    "Telemetry backend delivery failed; %d event(s) remain queued for retry: %s",
+                    delivery.failed, signature,
+                )
+                self._last_delivery_error = signature
+        elif delivery.delivered and self._last_delivery_error:
+            logger.info("Telemetry backend delivery recovered")
+            self._last_delivery_error = None
         return event
 
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
                 self.sample_once()
-            except Exception:
+                self._last_runtime_error = None
+            except Exception as error:
                 # Vehicle and network failures must never terminate perception.
-                pass
+                signature = f"{type(error).__name__}: {error}"
+                if signature != self._last_runtime_error:
+                    logger.warning("Telemetry reporter iteration failed; retrying nonfatally: %s", signature)
+                    self._last_runtime_error = signature
             self._stop.wait(self.interval_seconds)

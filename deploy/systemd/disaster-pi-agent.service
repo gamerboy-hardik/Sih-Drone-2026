@@ -1,0 +1,19 @@
+[Unit]
+Description=Disaster Drone authenticated Raspberry Pi agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trushal
+Group=trushal
+WorkingDirectory=/home/trushal/Disaster
+EnvironmentFile=/etc/disaster-drone/pi-agent.env
+ExecStart=/home/trushal/Disaster/.venv/bin/python /home/trushal/Disaster/scripts/pi_agent.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

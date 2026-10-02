@@ -1,5 +1,7 @@
 const CAMERA_MODES = new Set(["v4l2", "android_usb", "network", "none"]);
 const VEHICLE_MODES = new Set(["px4_sitl", "px4_hardware"]);
+const SITL_TELEMETRY_ADDRESS = "udpin://0.0.0.0:14550";
+const SITL_MISSION_ADDRESS = "udpin://0.0.0.0:14540";
 
 const DEFAULT_CONFIG = Object.freeze({
   camera: {
@@ -16,11 +18,11 @@ const DEFAULT_CONFIG = Object.freeze({
     backend_url: "http://192.168.1.9:3000/api/detections",
   },
   sitl: {
-    distribution: "Ubuntu",
-    px4_path: "/home/trushal/PX4-Autopilot",
+    distribution: "Ubuntu-24.04",
+    px4_path: "/home/paltr/PX4-Autopilot",
     project_path: "/mnt/c/Users/paltr/OneDrive/Dokumen/New project/Disaster",
-    telemetry_address: "udpin://0.0.0.0:14550",
-    mission_address: "udpin://0.0.0.0:14540",
+    telemetry_address: SITL_TELEMETRY_ADDRESS,
+    mission_address: SITL_MISSION_ADDRESS,
     backend_url: "http://127.0.0.1:3000/api/detections",
     headless: true,
   },
@@ -37,7 +39,25 @@ function validHttpUrl(value) {
 }
 
 function validMavsdkAddress(value) {
-  return text(value, 300) && /^(?:udpin|udpout|serial):\/\/[A-Za-z0-9._:/?=&-]+$/.test(value);
+  if (!text(value, 300)) return false;
+  const udp = /^(?:udpin|udpout):\/\/[A-Za-z0-9._-]+:(\d{1,5})$/.exec(value);
+  if (udp) {
+    const port = Number.parseInt(udp[1], 10);
+    return port >= 1024 && port <= 65535;
+  }
+  return /^serial:\/\/[A-Za-z0-9._/:-]+(?:\?[A-Za-z0-9._=&-]+)?$/.test(value);
+}
+
+function migratePersistedLauncherConfig(value) {
+  if (!object(value) || !object(value.sitl)) return value;
+  return {
+    ...value,
+    sitl: {
+      ...value.sitl,
+      telemetry_address: SITL_TELEMETRY_ADDRESS,
+      mission_address: SITL_MISSION_ADDRESS,
+    },
+  };
 }
 
 function validateLauncherConfig(value) {
@@ -64,9 +84,8 @@ function validateLauncherConfig(value) {
   for (const field of ["distribution", "px4_path", "project_path"]) {
     if (!text(sitl?.[field], 500)) errors.push(`sitl.${field} is required`);
   }
-  for (const field of ["telemetry_address", "mission_address"]) {
-    if (!validMavsdkAddress(sitl?.[field])) errors.push(`sitl.${field} is invalid`);
-  }
+  if (sitl?.telemetry_address !== SITL_TELEMETRY_ADDRESS) errors.push(`sitl.telemetry_address must be ${SITL_TELEMETRY_ADDRESS}`);
+  if (sitl?.mission_address !== SITL_MISSION_ADDRESS) errors.push(`sitl.mission_address must be ${SITL_MISSION_ADDRESS}`);
   if (!validHttpUrl(sitl?.backend_url)) errors.push("sitl.backend_url must be an HTTP(S) URL");
   if (typeof sitl?.headless !== "boolean") errors.push("sitl.headless must be boolean");
   if (!validHttpUrl(value.dashboard_url)) errors.push("dashboard_url must be an HTTP(S) URL");
@@ -87,4 +106,7 @@ function validateLauncherConfig(value) {
   };
 }
 
-module.exports = { CAMERA_MODES, VEHICLE_MODES, cloneDefaults, validateLauncherConfig };
+module.exports = {
+  CAMERA_MODES, VEHICLE_MODES, SITL_TELEMETRY_ADDRESS, SITL_MISSION_ADDRESS,
+  cloneDefaults, migratePersistedLauncherConfig, validateLauncherConfig, validMavsdkAddress,
+};
