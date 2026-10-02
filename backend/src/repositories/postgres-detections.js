@@ -77,7 +77,10 @@ class PostgresDetectionRepository {
        WHERE d.detection_id = $1 GROUP BY d.id`, [detectionId]);
     return result.rows[0] ?? null;
   }
-  async health() { await this.pool.query("SELECT 1"); return true; }
+  async health() {
+    await this.pool.query("SELECT PostGIS_Version() AS postgis_version");
+    return true;
+  }
   
   async getSummary() {
     const result = await this.pool.query(`

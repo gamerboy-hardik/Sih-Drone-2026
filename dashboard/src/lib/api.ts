@@ -79,6 +79,31 @@ export interface MissionInput {
   waypoints: Omit<MissionWaypointRecord, 'sequence'>[];
 }
 
+export type LauncherServiceState = 'stopped' | 'starting' | 'running' | 'waiting' | 'degraded' | 'failed';
+export type LauncherCameraMode = 'v4l2' | 'android_usb' | 'network' | 'none';
+export type LauncherVehicleMode = 'px4_sitl' | 'px4_hardware';
+
+export interface LauncherConfig {
+  camera: { mode: LauncherCameraMode; device: string; url: string };
+  vehicle: { mode: LauncherVehicleMode; system_address: string };
+  pi: { base_url: string; backend_url: string };
+  sitl: {
+    distribution: string; px4_path: string; project_path: string;
+    telemetry_address: string; mission_address: string; backend_url: string; headless: boolean;
+  };
+  dashboard_url: string;
+}
+
+export interface LauncherStatus {
+  system_state: LauncherServiceState;
+  action_in_progress: boolean;
+  execution_environment: 'px4_sitl' | 'unavailable';
+  config: LauncherConfig;
+  services: { name: string; state: LauncherServiceState; message: string; updated_at: string; owned: boolean }[];
+  logs: { timestamp: string; service: string; stream: string; message: string }[];
+  safety: { physical_vehicle_monitor_only: boolean; mission_execution_enabled: boolean };
+}
+
 export async function fetchSummary() {
   try {
     const res = await fetch(`${API_BASE_URL}/summary`, { next: { revalidate: 1 } });
@@ -181,6 +206,34 @@ export async function fetchSystemStatus() {
 export function getEvidenceUrl(filename: string) {
   if (!filename) return null;
   return `${API_BASE_URL}/evidence/${filename}`;
+}
+
+export async function fetchLauncherStatus(): Promise<LauncherStatus> {
+  const response = await fetch(`${API_BASE_URL}/launcher/status`, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Launcher status failed (HTTP ${response.status})`);
+  return response.json();
+}
+
+async function launcherMutation(path: string, token: string, body?: LauncherConfig): Promise<LauncherStatus | LauncherConfig> {
+  const response = await fetch(`${API_BASE_URL}/launcher${path}`, {
+    method: body ? 'PUT' : 'POST',
+    headers: {
+      ...(body ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.details?.join(', ') || payload.error || `Launcher action failed (HTTP ${response.status})`);
+  return payload;
+}
+
+export function saveLauncherConfig(config: LauncherConfig, token: string) {
+  return launcherMutation('/config', token, config) as Promise<LauncherConfig>;
+}
+
+export function runLauncherAction(action: 'start' | 'stop' | 'restart-failed', token: string) {
+  return launcherMutation(`/${action}`, token) as Promise<LauncherStatus>;
 }
 
 

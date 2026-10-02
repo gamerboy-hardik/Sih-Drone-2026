@@ -15,18 +15,20 @@ function createApp({
   evidenceDir: configuredEvidenceDir,
   maxEvidenceBytes = DEFAULT_MAX_EVIDENCE_BYTES,
   missionExecutionEnvironment = "unavailable",
+  systemOrchestrator = null,
 }) {
   if (!detectionRepository) throw new Error("detectionRepository is required");
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
-    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, X-Evidence-SHA256");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Evidence-SHA256");
     res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS");
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
   app.use(express.json({ limit: "1mb" }));
+  const executionEnvironment = () => systemOrchestrator?.executionEnvironment?.() ?? missionExecutionEnvironment;
   app.get("/api/health", async (_request, response, next) => {
     try {
       await detectionRepository.health();
@@ -38,7 +40,7 @@ function createApp({
         service: "Disaster Drone Backend",
         storage: detectionRepository.kind ?? "unknown",
         database: detectionRepository.kind === "postgres" ? "online" : "not_configured",
-        mission_execution_environment: missionExecutionEnvironment,
+        mission_execution_environment: executionEnvironment(),
         vehicle: vehicle ?? {
           connected: false,
           vehicle_source: "unavailable",
@@ -47,6 +49,27 @@ function createApp({
       });
     } catch (error) { next(error); }
   });
+
+  if (systemOrchestrator) {
+    const requireLauncherAuthorization = (request, response, next) => (
+      systemOrchestrator.isAuthorized(request)
+        ? next()
+        : response.status(401).json({ error: "launcher_authorization_required" })
+    );
+    app.get("/api/launcher/status", async (_request, response, next) => {
+      try { response.json(await systemOrchestrator.status()); } catch (error) { next(error); }
+    });
+    app.get("/api/launcher/config", (_request, response) => response.json(systemOrchestrator.snapshot().config));
+    app.put("/api/launcher/config", requireLauncherAuthorization, async (request, response, next) => {
+      try {
+        const result = await systemOrchestrator.saveConfig(request.body);
+        return result.success ? response.json(result.data) : response.status(400).json({ error: "validation_failed", details: result.errors });
+      } catch (error) { return next(error); }
+    });
+    app.post("/api/launcher/start", requireLauncherAuthorization, (_request, response) => response.status(202).json(systemOrchestrator.startSystem()));
+    app.post("/api/launcher/stop", requireLauncherAuthorization, (_request, response) => response.status(202).json(systemOrchestrator.stopSystem()));
+    app.post("/api/launcher/restart-failed", requireLauncherAuthorization, (_request, response) => response.status(202).json(systemOrchestrator.restartFailed()));
+  }
 
   const evidenceDir = path.resolve(configuredEvidenceDir ?? path.resolve(__dirname, "../../logs/evidence"));
   app.put(
@@ -95,7 +118,7 @@ function createApp({
   });
   app.get("/api/missions", async (_request, response, next) => {
     try {
-      response.json({ missions: await detectionRepository.listMissions(), execution_environment: missionExecutionEnvironment });
+      response.json({ missions: await detectionRepository.listMissions(), execution_environment: executionEnvironment() });
     } catch (error) { next(error); }
   });
   app.post("/api/missions", async (request, response, next) => {
@@ -104,7 +127,7 @@ function createApp({
     try { return response.status(201).json(await detectionRepository.createMission(result.data)); } catch (error) { return next(error); }
   });
   app.post("/api/missions/claim", async (request, response, next) => {
-    if (request.body?.environment !== "px4_sitl" || missionExecutionEnvironment !== "px4_sitl") {
+    if (request.body?.environment !== "px4_sitl" || executionEnvironment() !== "px4_sitl") {
       return response.status(403).json({ error: "sitl_execution_only" });
     }
     try {
@@ -131,7 +154,7 @@ function createApp({
   });
   app.post("/api/missions/:id/execute", async (request, response, next) => {
     if (!isMissionId(request.params.id)) return response.status(400).json({ error: "invalid_mission_id" });
-    if (missionExecutionEnvironment !== "px4_sitl") return response.status(403).json({ error: "sitl_execution_only" });
+    if (executionEnvironment() !== "px4_sitl") return response.status(403).json({ error: "sitl_execution_only" });
     try {
       const mission = await detectionRepository.getMission(request.params.id);
       if (!mission) return response.status(404).json({ error: "mission_not_found" });
@@ -151,7 +174,7 @@ function createApp({
   });
   app.patch("/api/missions/:id/status", async (request, response, next) => {
     if (!isMissionId(request.params.id)) return response.status(400).json({ error: "invalid_mission_id" });
-    if (missionExecutionEnvironment !== "px4_sitl") return response.status(403).json({ error: "sitl_execution_only" });
+    if (executionEnvironment() !== "px4_sitl") return response.status(403).json({ error: "sitl_execution_only" });
     const validated = validateMissionStatus(request.body);
     if (!validated.success) return response.status(400).json({ error: "validation_failed", details: validated.errors });
     try {

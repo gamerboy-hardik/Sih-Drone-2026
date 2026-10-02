@@ -1,0 +1,90 @@
+const CAMERA_MODES = new Set(["v4l2", "android_usb", "network", "none"]);
+const VEHICLE_MODES = new Set(["px4_sitl", "px4_hardware"]);
+
+const DEFAULT_CONFIG = Object.freeze({
+  camera: {
+    mode: "none",
+    device: "/dev/video0",
+    url: "http://127.0.0.1:8080/video",
+  },
+  vehicle: {
+    mode: "px4_sitl",
+    system_address: "udpin://0.0.0.0:14540",
+  },
+  pi: {
+    base_url: "http://192.168.1.50:8765",
+    backend_url: "http://192.168.1.9:3000/api/detections",
+  },
+  sitl: {
+    distribution: "Ubuntu",
+    px4_path: "/home/trushal/PX4-Autopilot",
+    project_path: "/mnt/c/Users/paltr/OneDrive/Dokumen/New project/Disaster",
+    telemetry_address: "udpin://0.0.0.0:14550",
+    mission_address: "udpin://0.0.0.0:14540",
+    backend_url: "http://127.0.0.1:3000/api/detections",
+    headless: true,
+  },
+  dashboard_url: "http://127.0.0.1:3001",
+});
+
+function cloneDefaults() { return structuredClone(DEFAULT_CONFIG); }
+function object(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+function text(value, maximum = 500) { return typeof value === "string" && value.trim() && value.length <= maximum; }
+
+function validHttpUrl(value) {
+  if (!text(value, 1000)) return false;
+  try { return ["http:", "https:"].includes(new URL(value).protocol); } catch { return false; }
+}
+
+function validMavsdkAddress(value) {
+  return text(value, 300) && /^(?:udpin|udpout|serial):\/\/[A-Za-z0-9._:/?=&-]+$/.test(value);
+}
+
+function validateLauncherConfig(value) {
+  const errors = [];
+  if (!object(value)) return { success: false, errors: ["configuration must be an object"] };
+  const camera = value.camera;
+  const vehicle = value.vehicle;
+  const pi = value.pi;
+  const sitl = value.sitl;
+  if (!object(camera) || !CAMERA_MODES.has(camera.mode)) errors.push("camera.mode is unsupported");
+  if (!text(camera?.device, 100)) errors.push("camera.device is required");
+  if (!text(camera?.url, 1000)) errors.push("camera.url is required");
+  if (camera?.mode === "v4l2" && (!text(camera.device, 100) || !/^\/dev\/video\d+$/.test(camera.device))) {
+    errors.push("camera.device must be a /dev/videoN path");
+  }
+  if (["android_usb", "network"].includes(camera?.mode) && !validHttpUrl(camera.url)) {
+    errors.push("camera.url must be an HTTP(S) URL");
+  }
+  if (!object(vehicle) || !VEHICLE_MODES.has(vehicle.mode)) errors.push("vehicle.mode is unsupported");
+  if (!validMavsdkAddress(vehicle?.system_address)) errors.push("vehicle.system_address is invalid");
+  if (!object(pi) || !validHttpUrl(pi.base_url)) errors.push("pi.base_url must be an HTTP(S) URL");
+  if (!validHttpUrl(pi?.backend_url)) errors.push("pi.backend_url must be an HTTP(S) URL reachable from the Pi");
+  if (!object(sitl)) errors.push("sitl configuration is required");
+  for (const field of ["distribution", "px4_path", "project_path"]) {
+    if (!text(sitl?.[field], 500)) errors.push(`sitl.${field} is required`);
+  }
+  for (const field of ["telemetry_address", "mission_address"]) {
+    if (!validMavsdkAddress(sitl?.[field])) errors.push(`sitl.${field} is invalid`);
+  }
+  if (!validHttpUrl(sitl?.backend_url)) errors.push("sitl.backend_url must be an HTTP(S) URL");
+  if (typeof sitl?.headless !== "boolean") errors.push("sitl.headless must be boolean");
+  if (!validHttpUrl(value.dashboard_url)) errors.push("dashboard_url must be an HTTP(S) URL");
+  if (errors.length) return { success: false, errors };
+  return {
+    success: true,
+    data: {
+      camera: { mode: camera.mode, device: camera.device.trim(), url: camera.url.trim() },
+      vehicle: { mode: vehicle.mode, system_address: vehicle.system_address.trim() },
+      pi: { base_url: pi.base_url.replace(/\/$/, ""), backend_url: pi.backend_url.replace(/\/$/, "") },
+      sitl: {
+        distribution: sitl.distribution.trim(), px4_path: sitl.px4_path.trim(), project_path: sitl.project_path.trim(),
+        telemetry_address: sitl.telemetry_address.trim(), mission_address: sitl.mission_address.trim(),
+        backend_url: sitl.backend_url.replace(/\/$/, ""), headless: sitl.headless,
+      },
+      dashboard_url: value.dashboard_url.replace(/\/$/, ""),
+    },
+  };
+}
+
+module.exports = { CAMERA_MODES, VEHICLE_MODES, cloneDefaults, validateLauncherConfig };

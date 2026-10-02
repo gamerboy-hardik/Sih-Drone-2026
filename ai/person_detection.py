@@ -15,6 +15,7 @@ try:
     from .transport.http_delivery import deliver_evidence_pending, deliver_pending
     from .transport.outbox import Outbox
     from .vehicle.provider import create_vehicle_provider
+    from .camera_source import open_capture
 except ImportError:  # Supports direct execution: python ai/person_detection.py
     from detection.yolo11 import postprocess_person_detections, preprocess_image
     from detection.event_builder import build_detection_event
@@ -23,6 +24,7 @@ except ImportError:  # Supports direct execution: python ai/person_detection.py
     from transport.http_delivery import deliver_evidence_pending, deliver_pending
     from transport.outbox import Outbox
     from vehicle.provider import create_vehicle_provider
+    from camera_source import open_capture
 
 # Project paths
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -54,16 +56,7 @@ input_name = session.get_inputs()[0].name
 
 print("YOLO model loaded")
 
-# CAMERA can be a local V4L2 device (/dev/video0) or a network stream.
-if str(CAMERA).startswith(("http://", "https://", "rtsp://")):
-    print(f"Starting network camera: {CAMERA}")
-    camera = cv2.VideoCapture(CAMERA)
-else:
-    print(f"Starting local camera: {CAMERA}")
-    camera = cv2.VideoCapture(CAMERA, cv2.CAP_V4L2)
-    camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-    camera.set(cv2.CAP_PROP_FPS, 30)
+camera = open_capture(cv2, CAMERA)
 
 if not camera.isOpened():
     print("ERROR: Could not open Hawkeye camera")

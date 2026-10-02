@@ -12,6 +12,7 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 | Detection JSONL log | Yes | Proof of concept | 31 restored events validated | Historical only | Historical only | No | Integrate atomic persistence into capture loop |
 | Offline retry queue | Yes | SQLite outbox + HTTP worker | Yes, including live recovery lifecycle | No | No | No | Add process-crash durability stress tests |
 | Express health endpoint | Yes | App factory + repository health | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Keep in regression suite |
+| One-click launcher | Yes | Dashboard control plane, health orchestration, authenticated fixed-action Pi agent | Automated state/config/safety tests | No | No | Process fakes only | Manually validate Windows/WSL/Pi startup |
 | Detection ingestion API | Yes | Validated and idempotent | Yes with memory and PostgreSQL | Historical prototype only | N/A | N/A | Add authentication before remote deployment |
 | Missions API | Yes | Validated CRUD, atomic claim, tokenized state machine, cancellation | Unit + live PostgreSQL | No | No | SITL contract fixtures | Add authentication before any network deployment |
 | Telemetry API | Yes | Validated, idempotent POST + list/latest health | Unit + live PostgreSQL | No | No | Synthetic SITL-labeled fixtures | Validate against a running PX4 SITL instance |
@@ -38,6 +39,19 @@ Status is based on files restored on 2026-09-27 and the supplied project handoff
 - `backend/server.js`: minimal Express health and ingestion endpoints.
 
 No present file is evidence of a successful test on the freshly reflashed Pi.
+
+## One-click launcher verification — 2026-10-02
+
+- Added `/launcher` as a Windows control plane over existing services, persistent non-secret configuration, health-derived service states, owned-process stop behavior, and operator logs.
+- Added an authenticated, fixed-action Pi agent for camera/ADB validation and existing detector/telemetry process supervision. It has no arbitrary command endpoint.
+- Physical Pixhawk startup is monitor-only: the process-plan and orchestrator tests prove that it does not start the mission worker or construct arm, takeoff, motor, or flight commands. This is software verification only, not physical-hardware validation.
+- Python suite with live database URL: **57 passed, 0 failed, 0 skipped**.
+- Backend unit/API/orchestration suite: **26 passed, 0 failed, 0 skipped**.
+- Live PostgreSQL/PostGIS suite: **12 passed, 0 failed, 0 skipped**; the launcher health query also calls `PostGIS_Version()`.
+- Dashboard ESLint: **0 errors, 1 pre-existing `<img>` warning**. Next.js production build/typecheck: **passed**, all 12 routes including `/launcher` generated.
+- Runtime smoke check: `/launcher` returned HTTP 200, rendered its title, and `/api/launcher/status` returned all 11 service states.
+- `git diff --check`, Python compilation, and both PowerShell launcher-script parses passed.
+- No Raspberry Pi, Hawkeye, Android phone, WSL PX4/Gazebo, physical Pixhawk, GPS, motors, or real flight was exercised in this verification. Those distributed endpoints still require the documented manual setup/validation.
 
 ## PX4 SITL software-layer verification — 2026-09-28
 

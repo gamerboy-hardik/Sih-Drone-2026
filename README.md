@@ -24,6 +24,18 @@ See [docs/PX4_SITL.md](docs/PX4_SITL.md) for the optional, default-off MAVSDK ve
 
 The backend uses an in-memory repository only when `DATABASE_URL` is absent and prints a warning because that mode loses data on restart.
 
+## One-click startup
+
+The `/launcher` portal replaces multi-terminal startup with profile selection, one **Start System** action, health-checked services, operator-visible logs, **Stop System**, and **Restart Failed**. It supports Hawkeye/V4L2, Pi-connected Android USB/ADB, network cameras, no-camera simulation, PX4 SITL, and monitor-only physical Pixhawk profiles.
+
+```powershell
+$env:PI_AGENT_TOKEN='<shared-random-32+-character-token>'
+$env:LAUNCHER_CONTROL_TOKEN='<different-random-32+-character-token>'
+.\scripts\start_launcher.ps1
+```
+
+Open `http://127.0.0.1:3001/launcher` and enter the configured control token. Full setup, architecture, Android USB, SITL, physical-Pixhawk safety, troubleshooting, and fallback commands are in [docs/LAUNCHER.md](docs/LAUNCHER.md).
+
 ## Safety boundary
 
 This repository must not directly drive flight motors from Raspberry Pi GPIO. Mission execution fails closed unless the backend and companion worker are independently configured for `px4_sitl`; `px4_hardware` is rejected. Real-aircraft commands, storage repair, firmware flashing, and flight-controller parameter changes require deliberate human review.

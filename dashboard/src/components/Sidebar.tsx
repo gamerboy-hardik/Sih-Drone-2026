@@ -4,6 +4,7 @@ import { usePathname } from 'next/navigation';
 import styles from './Sidebar.module.css';
 
 const navItems = [
+  { name: 'System Launcher', href: '/launcher' },
   { name: 'Overview', href: '/' },
   { name: 'Live Operations', href: '/live' },
   { name: 'Detections', href: '/detections' },
