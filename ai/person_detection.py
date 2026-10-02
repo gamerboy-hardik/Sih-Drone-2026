@@ -53,16 +53,17 @@ session = ort.InferenceSession(
 input_name = session.get_inputs()[0].name
 
 print("YOLO model loaded")
-print("Starting Hawkeye camera...")
 
-camera = cv2.VideoCapture(
-    CAMERA,
-    cv2.CAP_V4L2
-)
-
-camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-camera.set(cv2.CAP_PROP_FPS, 30)
+# CAMERA can be a local V4L2 device (/dev/video0) or a network stream.
+if str(CAMERA).startswith(("http://", "https://", "rtsp://")):
+    print(f"Starting network camera: {CAMERA}")
+    camera = cv2.VideoCapture(CAMERA)
+else:
+    print(f"Starting local camera: {CAMERA}")
+    camera = cv2.VideoCapture(CAMERA, cv2.CAP_V4L2)
+    camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    camera.set(cv2.CAP_PROP_FPS, 30)
 
 if not camera.isOpened():
     print("ERROR: Could not open Hawkeye camera")
