@@ -37,6 +37,13 @@ def scale_bbox(
     y1 = int((y - height / 2) * y_scale)
     x2 = int((x + width / 2) * x_scale)
     y2 = int((y + height / 2) * y_scale)
+
+    # Clip model predictions to the real image boundary.
+    x1 = max(0, min(x1, original_width - 1))
+    y1 = max(0, min(y1, original_height - 1))
+    x2 = max(x1 + 1, min(x2, original_width))
+    y2 = max(y1 + 1, min(y2, original_height))
+
     return [x1, y1, x2 - x1, y2 - y1]
 
 
