@@ -30,6 +30,9 @@ class LauncherOrchestrator {
     latestTelemetry = async () => null,
     sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     startupGraceMs = 750,
+    dashboardProbeTimeoutMs = 5000,
+    dashboardProbeAttempts = 2,
+    dashboardProbeRetryDelayMs = 250,
   }) {
     this.rootDir = rootDir;
     this.configPath = configPath ?? path.join(rootDir, "logs", "launcher-config.json");
@@ -40,6 +43,9 @@ class LauncherOrchestrator {
     this.latestTelemetry = latestTelemetry;
     this.sleep = sleep;
     this.startupGraceMs = startupGraceMs;
+    this.dashboardProbeTimeoutMs = dashboardProbeTimeoutMs;
+    this.dashboardProbeAttempts = dashboardProbeAttempts;
+    this.dashboardProbeRetryDelayMs = dashboardProbeRetryDelayMs;
     this.config = cloneDefaults();
     this.services = initialServices();
     this.systemState = "stopped";
@@ -193,11 +199,40 @@ class LauncherOrchestrator {
 
   async _refreshControlPlaneHealth() {
     this.setService("backend", "running", "Launcher API is serving", false);
-    try {
-      const response = await this.fetch(this.config.dashboard_url, { signal: AbortSignal.timeout(1500) });
-      this.setService("dashboard", response.ok ? "running" : "degraded", `Dashboard returned HTTP ${response.status}`, false);
-    } catch (error) {
-      this.setService("dashboard", "failed", `Dashboard unavailable: ${error.message}`, false);
+    const dashboardUrl = new URL("/launcher", `${this.config.dashboard_url}/`).toString();
+    let dashboardFailure = null;
+    for (let attempt = 1; attempt <= this.dashboardProbeAttempts; attempt += 1) {
+      if (this.services.dashboard.state !== "running") {
+        this.setService(
+          "dashboard",
+          this.systemState === "starting" ? "starting" : "waiting",
+          `Checking dashboard readiness (attempt ${attempt}/${this.dashboardProbeAttempts})`,
+          false,
+        );
+      }
+      try {
+        const response = await this.fetch(dashboardUrl, { signal: AbortSignal.timeout(this.dashboardProbeTimeoutMs) });
+        if (response.ok) {
+          this.setService("dashboard", "running", `Dashboard ready at /launcher (HTTP ${response.status})`, false);
+          dashboardFailure = null;
+          break;
+        }
+        dashboardFailure = new Error(`Dashboard returned HTTP ${response.status}`);
+      } catch (error) {
+        dashboardFailure = error;
+      }
+      if (attempt < this.dashboardProbeAttempts) {
+        this.setService(
+          "dashboard",
+          this.systemState === "starting" ? "starting" : "waiting",
+          `Dashboard not ready; retrying (${attempt}/${this.dashboardProbeAttempts})`,
+          false,
+        );
+        await this.sleep(this.dashboardProbeRetryDelayMs);
+      }
+    }
+    if (dashboardFailure) {
+      this.setService("dashboard", "failed", `Dashboard unavailable after ${this.dashboardProbeAttempts} attempts: ${dashboardFailure.message}`, false);
     }
     try {
       await this.repositoryHealth();

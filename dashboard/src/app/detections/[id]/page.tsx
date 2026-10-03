@@ -1,5 +1,6 @@
 import { fetchDetection, getEvidenceUrl } from '../../../lib/api';
 import Link from 'next/link';
+import Image from 'next/image';
 import styles from './page.module.css';
 
 export default async function DetectionDetail({ params }: { params: Promise<{ id: string }> }) {
@@ -17,8 +18,8 @@ export default async function DetectionDetail({ params }: { params: Promise<{ id
   return (
     <div className={styles.container}>
       <div className={styles.header}>
-        <Link href="/detections" className={styles.backButton}>&larr; Back</Link>
-        <h2>Detection Detail: {detection.detection_id}</h2>
+        <div><span className="ops-kicker">Evidence record / verified ingestion</span><h2>Detection evidence</h2><p>{detection.detection_id}</p></div>
+        <Link href="/detections" className={styles.backButton}>&larr; Detection center</Link>
       </div>
 
       <div className={styles.grid}>
@@ -67,11 +68,7 @@ export default async function DetectionDetail({ params }: { params: Promise<{ id
           <h3>Evidence Image</h3>
           {detection.evidence_image ? (
             <div className={styles.imageWrapper}>
-              <img 
-                src={getEvidenceUrl(detection.evidence_image) || ''} 
-                alt="Detection Evidence" 
-                className={styles.image}
-              />
+              <Image src={getEvidenceUrl(detection.evidence_image) || ''} alt="Detection evidence" fill unoptimized sizes="(max-width: 1024px) 100vw, 50vw" className={styles.image} />
             </div>
           ) : (
             <div className={styles.noEvidence}>Evidence unavailable</div>

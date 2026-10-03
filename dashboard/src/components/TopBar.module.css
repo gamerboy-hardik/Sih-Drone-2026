@@ -1,65 +1,17 @@
-.topbar {
-  height: 64px;
-  background-color: #1a1c23;
-  border-bottom: 1px solid #2d3748;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 24px;
-  color: #fff;
-}
-
-.title h1 {
-  font-size: 1.1rem;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  color: #e2e8f0;
-  margin: 0;
-}
-
-.info {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-}
-
-.time {
-  font-family: monospace;
-  color: #a0aec0;
-  font-size: 0.95rem;
-}
-
-.statusGroup {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background-color: #2d3748;
-  padding: 6px 12px;
-  border-radius: 9999px;
-  font-size: 0.85rem;
-  font-weight: 500;
-}
-
-.statusLabel {
-  color: #a0aec0;
-}
-
-.statusDot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-}
-
-.online {
-  background-color: #10b981;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
-}
-
-.offline {
-  background-color: #ef4444;
-  box-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
-}
-
-.checking {
-  background-color: #f59e0b;
-}
+.topbar { min-height: 72px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 11px clamp(18px,2.1vw,34px); color: var(--text-primary); background: rgba(13,17,23,.93); border-bottom: 1px solid var(--border-color); backdrop-filter: blur(18px); z-index: 10; }
+.context { min-width: 0; display: grid; gap: 4px; }
+.context strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 1rem var(--font-display); letter-spacing: .03em; }
+.breadcrumb { color: var(--accent-red); font: 750 .56rem var(--font-mono); letter-spacing: .18em; }
+.readouts { display: flex; align-items: stretch; gap: 10px; }
+.mission,.api,.time { min-width: 128px; display: flex; align-items: center; gap: 9px; padding: 7px 11px; border-left: 1px solid var(--border-color); }
+.mission { min-width: 180px; display: grid; gap: 3px; }
+.topbar small { color: var(--text-dim); font: 650 .53rem var(--font-mono); letter-spacing: .12em; }
+.mission strong,.api strong,.time strong { font: 750 .65rem var(--font-mono); letter-spacing: .05em; }
+.good { color: #71e4b0; }.muted { color: var(--text-secondary); }
+.api > span { width: 7px; height: 7px; border-radius: 50%; color: var(--accent-red); background: currentColor; box-shadow: 0 0 10px currentColor; }
+.api[data-online="true"] > span { color: var(--accent-green); }
+.api > div,.time { display: grid; gap: 3px; }
+.time { min-width: 92px; }
+.time strong { font-size: .8rem; }
+@media (max-width: 940px) { .mission { display: none; } }
+@media (max-width: 620px) { .topbar { min-height: 58px; padding: 8px 14px; }.api { min-width: auto; }.api div { display: none; }.time { min-width: auto; padding-right: 0; }.context strong { font-size: .86rem; } }

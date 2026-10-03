@@ -4,8 +4,8 @@ import Sidebar from '../components/Sidebar';
 import TopBar from '../components/TopBar';
 
 export const metadata: Metadata = {
-  title: 'Disaster Response Command Center',
-  description: 'Drone operations and survivor detection dashboard',
+  title: 'RAKSHA AI · Disaster Command Center',
+  description: 'Autonomous disaster intelligence and drone operations',
 };
 
 export default function RootLayout({
@@ -17,11 +17,17 @@ export default function RootLayout({
     <html lang="en">
       <body>
         <div className="app-layout">
-          <Sidebar />
-          <div className="main-content">
-            <TopBar />
-            <main className="page-content">{children}</main>
+          <TopBar />
+          <div className="app-workspace">
+            <Sidebar />
+            <div className="main-content">
+              <main className="page-content" id="main-content">{children}</main>
+            </div>
           </div>
+          <footer className="raksha-footer">
+            <span>RAKSHA AI · DISASTER RUNTIME</span>
+            <div><span>DATALINK: LIVE API</span><span>MODE: EDGE OPERATIONS</span></div>
+          </footer>
         </div>
       </body>
     </html>

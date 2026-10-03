@@ -1,83 +1,91 @@
-import { fetchSummary, fetchDetections } from '../../lib/api';
-import styles from '../page.module.css';
-import MapClientWrapper from '../../components/MapClientWrapper';
+import Link from 'next/link';
+import { Camera, Cpu, Crosshair, Eye, Zap } from 'lucide-react';
+import { fetchDetections, fetchMissions, fetchTelemetry, getEvidenceUrl } from '../../lib/api';
+import AutoRefresh from '../../components/AutoRefresh';
 
 export default async function LiveOperationsPage() {
-  const summary = await fetchSummary();
-  const detections = await fetchDetections(10); // get last 10 detections for the sidebar
+  const [detections, telemetry, missions] = await Promise.all([
+    fetchDetections(10), fetchTelemetry(1), fetchMissions(),
+  ]);
+  const latest = telemetry?.[0] ?? null;
+  const evidence = detections?.find((item) => item.evidence_image) ?? null;
+  const imageUrl = evidence?.evidence_image ? getEvidenceUrl(evidence.evidence_image) : null;
+  const mission = missions?.find((item) => ['ready', 'uploading', 'uploaded', 'starting', 'active'].includes(item.status));
 
   return (
-    <div className={styles.container} style={{ height: 'calc(100vh - 112px)', display: 'flex', flexDirection: 'column' }}>
-      <div className={styles.sectionHeader} style={{ flexShrink: 0 }}>
-        <h2 style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ 
-            display: 'inline-block', 
-            width: '12px', 
-            height: '12px', 
-            backgroundColor: '#ef4444', 
-            borderRadius: '50%', 
-            boxShadow: '0 0 8px #ef4444',
-            animation: 'pulse 2s infinite' 
-          }}></span>
-          Live Operations
-        </h2>
-        <div style={{ display: 'flex', gap: '16px' }}>
-          <div style={{ backgroundColor: 'var(--bg-panel)', padding: '8px 16px', borderRadius: '6px', border: '1px solid var(--border-color)', fontSize: '0.9rem' }}>
-            Active Missions: <span style={{ fontWeight: 'bold', color: 'var(--text-primary)' }}>{summary?.active_missions ?? 0}</span>
-          </div>
-          <div style={{ backgroundColor: 'var(--bg-panel)', padding: '8px 16px', borderRadius: '6px', border: '1px solid var(--border-color)', fontSize: '0.9rem' }}>
-            New Detections: <span style={{ fontWeight: 'bold', color: 'var(--accent-red)' }}>{summary?.total_detections ?? 0}</span>
-          </div>
+    <div className="p-4 space-y-4 max-w-[1700px] mx-auto text-foreground">
+      <AutoRefresh intervalMs={4000} />
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-panel border border-line p-3 rounded font-mono text-xs">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" /><h1 className="text-xs font-bold uppercase tracking-wider">Live multi-spectral vision console</h1></div>
+          <div className="h-4 w-px bg-hover" />
+          <div className="flex items-center gap-1.5"><span className="text-muted font-bold uppercase">Drone feed:</span><strong>{latest?.vehicle_source === 'px4_sitl' ? 'PX4-SITL' : latest?.vehicle_source ?? 'WAITING'}</strong></div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="px-2.5 py-1 rounded border bg-green-50 border-green-200 text-green-700 font-bold">BBOX ON</span>
+          <span className="px-2.5 py-1 rounded border bg-inset border-line text-secondary font-bold">HUD ON</span>
+          <Link href="/detections" className="px-3 py-1 bg-inset hover:bg-hover border border-line text-foreground rounded font-bold flex items-center gap-1.5"><Camera className="w-3.5 h-3.5 text-red-700" /> Evidence archive</Link>
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: '24px', flex: 1, minHeight: 0 }}>
-        <div style={{ flex: 2, display: 'flex', flexDirection: 'column', border: '1px solid var(--border-color)', borderRadius: '8px', overflow: 'hidden' }}>
-          {!detections ? (
-             <div className={styles.errorState} style={{ margin: 'auto' }}>Map unavailable.</div>
-          ) : (
-            <MapClientWrapper detections={detections} />
-          )}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <VisionPanel
+          title="PRIMARY RGB OPTICS (EVIDENCE FEED)"
+          icon={<Eye className="w-4 h-4 text-red-700" />}
+          imageUrl={imageUrl}
+          label={evidence ? evidence.person_count + ' PERSON OBJECT(S)' : 'WAITING FOR EVIDENCE'}
+          detail={evidence?.detection_id ?? 'No evidence image available'}
+        />
+        <VisionPanel
+          title="THERMAL LWIR FLIR (PRESENTATION VIEW)"
+          icon={<Zap className="w-4 h-4 text-red-700" />}
+          imageUrl={imageUrl}
+          label={evidence ? 'THERMAL CORRELATION' : 'NO SOURCE FRAME'}
+          detail="Presentation visualization · not a live thermal sensor"
+          thermal
+        />
+      </div>
+
+      <div className="bg-panel border border-line rounded p-4 font-mono text-xs">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-center border-b border-line pb-3 mb-3">
+          <Readout label="ACTIVE DRONE" value={latest?.connected ? (latest.vehicle_source ?? 'CONNECTED').toUpperCase() : 'WAITING'} />
+          <Readout label="MISSION ID" value={mission?.name ?? 'NO ACTIVE MISSION'} />
+          <Readout label="GPS COORDINATES" value={latest?.latitude != null && latest?.longitude != null ? latest.latitude.toFixed(5) + ', ' + latest.longitude.toFixed(5) : 'UNAVAILABLE'} accent />
+          <Readout label="ALTITUDE / SPEED" value={(latest?.relative_altitude_m?.toFixed(1) ?? '—') + 'm @ ' + (latest?.velocity_mps?.toFixed(1) ?? '—') + 'm/s'} />
+          <Readout label="AI OBJECT COUNT" value={evidence ? String(evidence.person_count) : '—'} accent />
+          <Readout label="FLIGHT MODE" value={latest?.flight_mode ?? 'UNAVAILABLE'} />
         </div>
-        
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', backgroundColor: 'var(--bg-panel)', border: '1px solid var(--border-color)', borderRadius: '8px', overflow: 'hidden' }}>
-          <div style={{ padding: '16px', borderBottom: '1px solid var(--border-color)', backgroundColor: 'rgba(0,0,0,0.2)' }}>
-            <h3 style={{ fontSize: '1rem', margin: 0 }}>Latest Alerts</h3>
-          </div>
-          <div style={{ overflowY: 'auto', flex: 1 }}>
-            {!detections ? (
-              <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)' }}>Failed to load.</div>
-            ) : detections.length === 0 ? (
-              <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)' }}>No alerts received.</div>
-            ) : (
-              <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
-                {detections.map((d) => (
-                  <li key={d.detection_id} style={{ padding: '16px', borderBottom: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>{new Date(d.timestamp).toLocaleTimeString()}</span>
-                      <span style={{ 
-                        fontSize: '0.75rem', 
-                        padding: '2px 6px', 
-                        borderRadius: '4px', 
-                        backgroundColor: d.person_count > 0 ? 'rgba(239, 68, 68, 0.2)' : 'rgba(160, 174, 192, 0.2)',
-                        color: d.person_count > 0 ? '#fca5a5' : '#cbd5e0'
-                      }}>
-                        {d.person_count} Person(s)
-                      </span>
-                    </div>
-                    <a href={`/detections/${d.detection_id}`} style={{ color: 'var(--accent-blue)', textDecoration: 'none', fontSize: '0.95rem' }}>
-                      View Detection {d.detection_id.split('-')[0]}...
-                    </a>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                      Location: {d.latitude !== null && d.longitude !== null ? `${d.latitude.toFixed(4)}, ${d.longitude.toFixed(4)}` : 'Unavailable'}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center justify-between text-muted gap-2">
+          <div className="flex items-center gap-2"><Cpu className="w-3.5 h-3.5 text-red-700" /><span>Inference source: YOLO11n ONNX / durable Disaster evidence pipeline</span></div>
+          <span className={latest?.connected ? 'text-green-700 font-bold' : 'text-orange-700 font-bold'}>{latest?.connected ? 'VEHICLE TELEMETRY LIVE' : 'WAITING FOR TELEMETRY'}</span>
         </div>
       </div>
     </div>
   );
+}
+
+function VisionPanel({ title, icon, imageUrl, label, detail, thermal = false }: {
+  title: string; icon: React.ReactNode; imageUrl: string | null; label: string; detail: string; thermal?: boolean;
+}) {
+  return (
+    <section className="bg-panel border border-line rounded overflow-hidden flex flex-col">
+      <div className="p-3 bg-panel border-b border-line flex items-center justify-between font-mono text-xs">
+        <div className="flex items-center gap-2">{icon}<span className="font-bold uppercase text-[13px]">{title}</span><span className="text-[11px] px-1.5 py-0.5 rounded bg-hover border border-line-strong text-secondary">{thermal ? 'DEMO' : 'LIVE API'}</span></div>
+        <div className={thermal ? 'text-red-700 font-bold' : 'text-green-700 font-bold'}>{thermal ? 'IRONBOW' : 'EVIDENCE JPEG'}</div>
+      </div>
+      <div className="relative aspect-video bg-slate-950 overflow-hidden select-none flex items-center justify-center">
+        {imageUrl ? <div className="absolute inset-0 bg-center bg-cover" style={{ backgroundImage: 'url(' + imageUrl + ')', filter: thermal ? 'grayscale(1) contrast(1.8) sepia(1) saturate(4) hue-rotate(320deg)' : undefined }} /> : <span className="relative z-10 text-slate-300 font-mono text-xs">NO IMAGE SOURCE</span>}
+        <div className="absolute inset-0 pointer-events-none p-4 flex flex-col justify-between font-mono text-green-300 text-xs">
+          <div className="w-full h-px bg-red-500/30 absolute top-1/2 left-0" /><div className="h-full w-px bg-red-500/30 absolute top-0 left-1/2" />
+          <div className="flex justify-between z-10"><span className="bg-black/70 p-1.5 rounded">REC ● {title.slice(0, 12)}</span><span className="bg-black/70 p-1.5 rounded">{detail}</span></div>
+          <Crosshair className="w-7 h-7 text-red-500 self-center z-10" />
+          <div className="flex justify-between items-end z-10"><span className="bg-red-600 text-white font-bold px-1.5 py-0.5">{label}</span><span className="bg-black/70 p-1.5 rounded">EDGE AI OVERLAY</span></div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Readout({ label, value, accent = false }: { label: string; value: string; accent?: boolean }) {
+  return <div><div className="text-muted text-[11px] uppercase font-bold">{label}</div><div className={(accent ? 'text-green-700 ' : 'text-foreground ') + 'font-bold text-sm truncate'}>{value}</div></div>;
 }

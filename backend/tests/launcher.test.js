@@ -88,6 +88,81 @@ test("local runner records early exit diagnostics and clears owned registry on s
   await runner.stop("restartable");
 });
 
+test("dashboard health accepts a slow successful operational page response", async () => {
+  const calls = [];
+  const { orchestrator } = harness({
+    dashboardProbeTimeoutMs: 100,
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), signal: options.signal });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return { ok: true, status: 200 };
+    },
+  });
+
+  await orchestrator._refreshControlPlaneHealth();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://127.0.0.1:3001/launcher");
+  assert.equal(calls[0].signal.aborted, false);
+  assert.equal(orchestrator.services.dashboard.state, "running");
+  assert.match(orchestrator.services.dashboard.message, /ready at \/launcher.*200/i);
+});
+
+test("dashboard health retries a temporary timeout before reporting success", async () => {
+  let attempts = 0;
+  const { orchestrator } = harness({
+    dashboardProbeRetryDelayMs: 1,
+    fetchImpl: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("The operation was aborted due to timeout");
+      return { ok: true, status: 200 };
+    },
+  });
+
+  await orchestrator._refreshControlPlaneHealth();
+
+  assert.equal(attempts, 2);
+  assert.equal(orchestrator.services.dashboard.state, "running");
+  assert.equal(orchestrator.logs.some((entry) => entry.service === "dashboard" && entry.message.includes("retrying")), true);
+});
+
+test("dashboard health reports persistent failure only after exhausting retries", async () => {
+  let attempts = 0;
+  const { orchestrator } = harness({
+    dashboardProbeRetryDelayMs: 1,
+    fetchImpl: async () => {
+      attempts += 1;
+      throw new Error("connection refused");
+    },
+  });
+
+  await orchestrator._refreshControlPlaneHealth();
+
+  assert.equal(attempts, 2);
+  assert.equal(orchestrator.services.dashboard.state, "failed");
+  assert.match(orchestrator.services.dashboard.message, /after 2 attempts.*connection refused/i);
+});
+
+test("dashboard health immediately recovers a previous failure after HTTP 200", async () => {
+  let available = false;
+  const { orchestrator } = harness({
+    dashboardProbeRetryDelayMs: 1,
+    fetchImpl: async () => {
+      if (!available) throw new Error("connection refused");
+      return { ok: true, status: 200 };
+    },
+  });
+
+  await orchestrator._refreshControlPlaneHealth();
+  assert.equal(orchestrator.services.dashboard.state, "failed");
+
+  available = true;
+  await orchestrator._refreshControlPlaneHealth();
+
+  assert.equal(orchestrator.services.dashboard.state, "running");
+  assert.match(orchestrator.services.dashboard.message, /HTTP 200/);
+});
+
 test("SITL profile starts existing PX4, telemetry and mission workers", async () => {
   const { runner, orchestrator } = harness();
   const config = cloneDefaults();

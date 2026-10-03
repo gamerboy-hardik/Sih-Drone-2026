@@ -1,54 +1,22 @@
-import { fetchSummary, fetchDetections } from '../lib/api';
-import StatCard from '../components/StatCard';
-import DetectionTable from '../components/DetectionTable';
-import styles from './page.module.css';
+import {
+  fetchDetections, fetchLauncherStatus, fetchMissions, fetchSummary, fetchSystemStatus, fetchTelemetry,
+} from '../lib/api';
+import CommandCenter from '../components/CommandCenter';
 
 export default async function Overview() {
-  const summary = await fetchSummary();
-  const detections = await fetchDetections(5);
+  const [summary, detections, telemetry, missions, health, launcher] = await Promise.all([
+    fetchSummary(), fetchDetections(8), fetchTelemetry(1), fetchMissions(), fetchSystemStatus(),
+    fetchLauncherStatus().catch(() => null),
+  ]);
 
   return (
-    <div className={styles.container}>
-      <h2>Overview</h2>
-      
-      {!summary ? (
-        <div className={styles.errorState}>Failed to load summary. Is the backend running?</div>
-      ) : (
-        <div className={styles.grid}>
-          <StatCard 
-            title="Total Detections" 
-            value={summary.total_detections ?? 0} 
-            color="blue"
-          />
-          <StatCard 
-            title="People Detected" 
-            value={summary.people_detected ?? 0} 
-            color="red"
-          />
-          <StatCard 
-            title="Active Missions" 
-            value={summary.active_missions ?? 0} 
-            color="green"
-          />
-          <StatCard 
-            title="With Location" 
-            value={summary.detections_with_location ?? 0} 
-            subtitle={`${summary.detections_without_location ?? 0} without location`}
-            color="orange"
-          />
-        </div>
-      )}
-
-      <div className={styles.section}>
-        <div className={styles.sectionHeader}>
-          <h3>Recent Detections</h3>
-        </div>
-        {!detections ? (
-          <div className={styles.errorState}>Failed to load detections.</div>
-        ) : (
-          <DetectionTable detections={detections} />
-        )}
-      </div>
-    </div>
+    <CommandCenter
+      initialSummary={summary}
+      initialDetections={detections ?? []}
+      initialTelemetry={telemetry?.[0] ?? null}
+      initialMissions={missions ?? []}
+      initialHealth={health}
+      initialLauncher={launcher}
+    />
   );
 }

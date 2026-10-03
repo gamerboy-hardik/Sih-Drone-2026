@@ -1,79 +1,69 @@
-import { fetchSystemStatus, fetchSummary } from '../../lib/api';
-import styles from '../page.module.css';
+import Link from 'next/link';
+import { BarChart3 } from 'lucide-react';
+import { fetchLauncherStatus, fetchSummary, fetchSystemStatus } from '../../lib/api';
+import AutoRefresh from '../../components/AutoRefresh';
+
+const labels: Record<string,string> = {
+  raspberry_pi: 'Raspberry Pi', camera: 'Camera source', database: 'PostgreSQL / PostGIS', backend: 'Express backend', dashboard: 'Next.js dashboard', px4: 'PX4 runtime', vehicle: 'MAVLink vehicle', ai_detector: 'AI detector', evidence_pipeline: 'Evidence pipeline', telemetry: 'Telemetry worker', mission_worker: 'Mission worker',
+};
 
 export default async function StatusPage() {
-  const status = await fetchSystemStatus();
-  const summary = await fetchSummary();
-
-  const isOnline = status?.status === 'online';
-  const vehicle = status?.vehicle;
-  const isSimulation = vehicle?.vehicle_source === 'px4_sitl';
+  const [health, summary, launcher] = await Promise.all([
+    fetchSystemStatus(), fetchSummary(), fetchLauncherStatus().catch(() => null),
+  ]);
+  const vehicle = health?.vehicle;
+  const running = launcher?.services.filter((service) => service.state === 'running').length ?? 0;
+  const total = launcher?.services.length ?? 0;
+  const readiness = total ? Math.round((running / total) * 100) : 0;
 
   return (
-    <div className={styles.container}>
-      <div className={styles.sectionHeader}>
-        <h2>System Status</h2>
+    <div className="p-4 space-y-4 max-w-[1700px] mx-auto text-foreground font-mono text-xs">
+      <AutoRefresh intervalMs={5000} />
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-panel border border-line p-4 rounded">
+        <div><div className="flex items-center gap-2"><BarChart3 className="w-4 h-4 text-red-700" /><h1 className="text-sm font-bold uppercase tracking-wider">Mission Analytics & System Status</h1></div><p className="text-xs text-muted mt-0.5 font-sans">Live infrastructure, fleet, detection, and mission-readiness analysis</p></div>
+        <div className="flex items-center gap-3"><div className="px-3 py-1.5 rounded bg-inset border border-line">SERVICE READINESS: <strong className={readiness === 100 ? 'text-green-700' : 'text-orange-700'}>{readiness}%</strong></div><Link href="/launcher" className="px-3 py-1.5 rounded bg-red-600 text-white font-bold">OPEN SYSTEM CONTROL</Link></div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px' }}>
-        <div style={{ backgroundColor: 'var(--bg-panel)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '24px' }}>
-          <h3>Software Stack</h3>
-          <ul style={{ listStyle: 'none', marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Backend API</span>
-              <span style={{ color: isOnline ? '#34d399' : '#f87171', fontWeight: 600 }}>{isOnline ? 'Online' : 'Offline'}</span>
-            </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Storage Service</span>
-              <span style={{ color: '#e2e8f0' }}>{status?.storage || 'Unknown'}</span>
-            </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Database Connection</span>
-              <span style={{ color: status?.database === 'online' ? '#34d399' : '#fbbf24', fontWeight: 600 }}>
-                {status?.database === 'online' ? 'Connected' : 'Not Configured'}
-              </span>
-            </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '16px' }}>
-              <span>Total Detections Logged</span>
-              <span style={{ fontWeight: 'bold' }}>{summary?.total_detections ?? 0}</span>
-            </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Last Detection Received</span>
-              <span style={{ fontFamily: 'monospace' }}>
-                {summary?.latest_detection ? new Date(summary.latest_detection.timestamp).toLocaleString() : 'None'}
-              </span>
-            </li>
-          </ul>
-        </div>
-
-        <div style={{ backgroundColor: 'var(--bg-panel)', border: `1px solid ${isSimulation ? '#92400e' : 'var(--border-color)'}`, borderRadius: '8px', padding: '24px' }}>
-          <h3>Vehicle Subsystem</h3>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginBottom: '16px' }}>
-            Vehicle availability is independent of backend and detection health.
-          </p>
-          <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Provider source</span>
-              <span style={{ color: isSimulation ? '#fcd34d' : '#cbd5e1', fontWeight: 700 }}>
-                {isSimulation ? 'SIMULATION · PX4 SITL' : vehicle?.vehicle_source === 'px4_hardware' ? 'PX4 hardware' : 'Unavailable'}
-              </span>
-            </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Vehicle link</span>
-              <span style={{ color: vehicle?.connected ? '#34d399' : '#94a3b8' }}>{vehicle?.connected ? 'Connected' : 'Disconnected'}</span>
-            </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Last telemetry</span>
-              <span style={{ color: '#cbd5e1', fontFamily: 'monospace' }}>{vehicle?.timestamp ? new Date(vehicle.timestamp).toLocaleString() : 'Unavailable'}</span>
-            </li>
-            <li style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>Flight mode / armed</span>
-              <span style={{ color: '#cbd5e1' }}>{vehicle?.flight_mode ?? 'Unavailable'} / {vehicle?.armed === true ? 'Armed' : vehicle?.armed === false ? 'Disarmed' : 'Unavailable'}</span>
-            </li>
-          </ul>
-          {isSimulation && <p style={{ marginTop: '20px', marginBottom: 0, paddingTop: '16px', borderTop: '1px solid #78350f', color: '#fbbf24', fontSize: '.8rem' }}>Simulation telemetry is not physical flight validation.</p>}
-        </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <AnalyticsPanel title="Service readiness distribution" note={running + '/' + total + ' RUNNING'}>
+          <Bar label="Running" value={running} max={Math.max(total, 1)} color="bg-green-500" />
+          <Bar label="Not running" value={Math.max(0, total - running)} max={Math.max(total, 1)} color="bg-red-500" />
+          <Bar label="Backend / PostGIS" value={health?.status === 'online' && health?.database === 'online' ? 2 : health?.status === 'online' ? 1 : 0} max={2} color="bg-blue-500" />
+        </AnalyticsPanel>
+        <AnalyticsPanel title="Detection intelligence" note="LIVE DATABASE">
+          <Bar label="People observed" value={Number(summary?.people_detected ?? 0)} max={Math.max(1, Number(summary?.people_detected ?? 0), Number(summary?.total_detections ?? 0))} color="bg-red-500" />
+          <Bar label="Total events" value={Number(summary?.total_detections ?? 0)} max={Math.max(1, Number(summary?.total_detections ?? 0))} color="bg-orange-500" />
+          <Bar label="Geolocated" value={Number(summary?.detections_with_location ?? 0)} max={Math.max(1, Number(summary?.total_detections ?? 0))} color="bg-green-500" />
+        </AnalyticsPanel>
+        <AnalyticsPanel title="Vehicle link state" note={vehicle?.vehicle_source?.toUpperCase() ?? 'UNAVAILABLE'}>
+          <Bar label="Connection" value={vehicle?.connected ? 100 : 0} max={100} color="bg-green-500" />
+          <div className="grid grid-cols-2 gap-2 mt-3"><Readout label="FLIGHT MODE" value={vehicle?.flight_mode ?? 'Unavailable'} /><Readout label="ARMED STATE" value={vehicle?.armed == null ? 'Unavailable' : vehicle.armed ? 'Armed' : 'Disarmed'} /><Readout label="GPS FIX" value={vehicle?.gps_fix ?? 'Unavailable'} /><Readout label="MISSION EXECUTION" value={health?.mission_execution_environment === 'px4_sitl' ? 'SITL enabled' : 'Locked'} /></div>
+        </AnalyticsPanel>
+        <AnalyticsPanel title="Safety posture" note="GUARDED">
+          <div className="p-3 bg-green-50 border border-green-200 rounded text-green-800"><strong>Physical Pixhawk monitor-only</strong><p className="mt-1 text-green-800">Launcher startup cannot arm, take off, drive motors, or start an autonomous physical mission.</p></div>
+          <div className="mt-3 p-3 bg-orange-50 border border-orange-200 rounded text-orange-800"><strong>Coordinate separation</strong><p className="mt-1 text-orange-800">Aircraft telemetry is not represented as a survivor ground coordinate.</p></div>
+        </AnalyticsPanel>
       </div>
+
+      <section className="bg-panel border border-line rounded overflow-hidden">
+        <div className="p-3 border-b border-line flex justify-between gap-3"><strong className="uppercase tracking-wider">Launcher service matrix</strong><span className={launcher ? 'text-green-700 font-bold' : 'text-red-700 font-bold'}>{launcher ? 'AUTHENTICATED STATUS' : 'UNAVAILABLE'}</span></div>
+        {launcher ? <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 p-3">{launcher.services.map((service) => (
+          <div key={service.name} className="p-2.5 bg-inset border border-line rounded flex items-start gap-2"><span className={'w-2 h-2 mt-1 rounded-full shrink-0 ' + (service.state === 'running' ? 'bg-green-500' : service.state === 'failed' ? 'bg-red-500' : 'bg-orange-500')} /><div className="min-w-0 flex-1"><div className="flex justify-between gap-2"><strong>{labels[service.name] ?? service.name}</strong><span className="uppercase text-muted">{service.state}</span></div><p className="text-[11px] text-muted mt-1">{service.message}</p></div></div>
+        ))}</div> : <div className="p-6 text-red-700">Launcher API unavailable. Backend health remains independent.</div>}
+      </section>
     </div>
   );
+}
+
+function AnalyticsPanel({ title, note, children }: { title: string; note: string; children: React.ReactNode }) {
+  return <section className="bg-panel border border-line rounded p-4"><div className="text-xs font-bold uppercase mb-3 flex items-center justify-between"><span>{title}</span><span className="text-muted">{note}</span></div>{children}</section>;
+}
+
+function Bar({ label, value, max, color }: { label: string; value: number; max: number; color: string }) {
+  const width = Math.max(0, Math.min(100, (value / max) * 100));
+  return <div className="mb-3"><div className="flex justify-between mb-1"><span className="text-secondary">{label}</span><strong>{value}</strong></div><div className="h-2 bg-hover rounded overflow-hidden"><div className={'h-full ' + color} style={{ width: width + '%' }} /></div></div>;
+}
+
+function Readout({ label, value }: { label: string; value: string }) {
+  return <div className="bg-inset p-2 border border-line rounded"><div className="text-[10px] text-muted">{label}</div><strong>{value}</strong></div>;
 }
