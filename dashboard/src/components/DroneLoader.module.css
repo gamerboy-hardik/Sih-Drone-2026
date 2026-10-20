@@ -1,0 +1,25 @@
+.loader { min-height: min(72vh, 680px); display: grid; place-content: center; justify-items: center; gap: 20px; padding: 32px; color: #182333; background: radial-gradient(circle at 50% 40%, rgba(219,234,254,.72), transparent 22rem); }
+.sky { position: relative; width: 190px; height: 150px; overflow: hidden; border: 1px solid #d8e0e8; border-radius: 16px; background: linear-gradient(#f8fbff, #edf3f8); box-shadow: 0 20px 60px rgba(38,53,72,.09); }
+.sky::before, .sky::after { content: ""; position: absolute; inset: auto -15% 22px; height: 1px; background: #dce4ec; transform: rotate(-9deg); }
+.sky::after { bottom: 48px; transform: rotate(11deg); }
+.drone { position: absolute; top: 48px; left: 69px; width: 52px; height: 45px; animation: hover 2.1s ease-in-out infinite; }
+.body { position: absolute; top: 16px; left: 17px; width: 18px; height: 17px; background: #25364a; border-radius: 45% 45% 60% 60%; box-shadow: 0 4px 0 #dc2626; }
+.body::before, .body::after { content: ""; position: absolute; top: 4px; width: 35px; height: 3px; background: #40516a; }
+.body::before { right: 10px; transform: rotate(31deg); }.body::after { left: 10px; transform: rotate(-31deg); }
+.rotor { position: absolute; width: 22px; height: 5px; border-top: 2px solid #2563eb; border-radius: 50%; animation: rotor .32s linear infinite; }
+.nw { top: 4px; left: 0; }.ne { top: 4px; right: 0; }.sw { bottom: 3px; left: 0; }.se { right: 0; bottom: 3px; }
+.scan { position: absolute; z-index: 0; top: 83px; left: 50%; width: 70px; height: 70px; border: 1px solid rgba(220,38,38,.25); border-radius: 50%; transform: translate(-50%,-50%); animation: scan 2s ease-out infinite; }
+.target { position: absolute; width: 7px; height: 7px; border: 1px solid #dc2626; border-radius: 50%; box-shadow: 0 0 0 3px rgba(220,38,38,.08); }
+.targetOne { left: 33px; bottom: 27px; }.targetTwo { right: 27px; bottom: 45px; animation: blink 1.3s ease-in-out infinite; }
+.copy { display: grid; justify-items: center; gap: 6px; text-align: center; }
+.copy span { color: #b91c1c; font: 800 .61rem var(--font-mono); letter-spacing: .16em; }
+.copy strong { font-size: clamp(.95rem,2vw,1.15rem); }.copy small { color: #68778a; font-size: .7rem; }
+.progress { width: min(270px,70vw); height: 3px; overflow: hidden; background: #dfe5ec; border-radius: 99px; }
+.progress span { display: block; width: 38%; height: 100%; background: linear-gradient(90deg,#2563eb,#dc2626); border-radius: inherit; animation: progress 1.45s ease-in-out infinite; }
+@keyframes hover { 0%,100% { transform: translateY(0) rotate(-1deg); } 50% { transform: translateY(-8px) rotate(1deg); } }
+@keyframes rotor { to { transform: rotateY(180deg); } }
+@keyframes scan { 0% { opacity: 0; transform: translate(-50%,-50%) scale(.35); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%,-50%) scale(1.65); } }
+@keyframes blink { 50% { opacity: .25; } }
+@keyframes progress { 0% { transform: translateX(-110%); } 100% { transform: translateX(280%); } }
+@media (max-width: 560px) { .loader { min-height: 58vh; padding: 24px 16px; }.sky { width: 170px; height: 135px; }.drone { top: 41px; left: 59px; } }
+@media (prefers-reduced-motion: reduce) { .drone, .rotor, .scan, .targetTwo, .progress span { animation: none; }.progress span { width: 65%; } }

@@ -10,6 +10,14 @@ const SERVICE_NAMES = [
 ];
 const STATES = new Set(["stopped", "starting", "running", "waiting", "degraded", "failed"]);
 const SITL_PROCESS_NAMES = ["px4", "telemetry", "mission_worker"];
+const PI_CAMERA_STATE_MAP = new Map([
+  ["source_unavailable", "waiting"],
+  ["temporary_frame_failure", "degraded"],
+  ["recovering", "degraded"],
+  ["permanently_failed", "failed"],
+]);
+const FIELD_PI_AGENT_URL = "http://10.10.10.2:8765";
+const FIELD_BACKEND_URL = "http://10.10.10.1:3000/api/detections";
 
 function initialServices() {
   return Object.fromEntries(SERVICE_NAMES.map((name) => [name, {
@@ -54,6 +62,16 @@ class LauncherOrchestrator {
     this.ownedPi = false;
     this.actionPromise = null;
     this.restartRequired = new Set();
+    this.networkMetrics = {
+      pi_latency_ms: null,
+      backend_latency_ms: null,
+      backend_reachable_from_pi: null,
+      backend_from_pi_latency_ms: null,
+      last_successful_detection_delivery: null,
+      pending_detections: 0,
+      pending_evidence: 0,
+      quarantined_evidence: 0,
+    };
     this.runner = runner ?? new LocalProcessRunner((...args) => this.log(...args));
   }
 
@@ -130,6 +148,7 @@ class LauncherOrchestrator {
       config: this.config,
       services: Object.values(this.services),
       logs: this.logs.slice(-120),
+      network: this._networkSnapshot(),
       recovery_required: this.restartRequired.size > 0,
       safety: {
         physical_vehicle_monitor_only: this.config.vehicle.mode === "px4_hardware",
@@ -144,6 +163,76 @@ class LauncherOrchestrator {
     if (previous?.state === state && previous?.message === message && previous?.owned === owned) return;
     this.services[name] = { name, state, message, owned, updated_at: new Date().toISOString() };
     this.log(name, state === "failed" ? "stderr" : "system", `${state}: ${message}`);
+  }
+
+  _applyPiService(name, remote) {
+    let state = name === "camera" ? (PI_CAMERA_STATE_MAP.get(remote?.state) ?? remote?.state) : remote?.state;
+    let message = typeof remote?.message === "string" && remote.message ? remote.message : "Pi agent did not provide a status message";
+    if (!STATES.has(state)) {
+      message = `Pi agent reported unsupported state ${String(remote?.state ?? "missing")}`;
+      state = "failed";
+    }
+    if (this.config.vehicle.mode === "px4_sitl" && name === "camera" && state === "failed") {
+      state = "degraded";
+      message = `Configured camera is unavailable: ${message}`;
+    } else if (this.config.vehicle.mode === "px4_sitl" && ["ai_detector", "evidence_pipeline"].includes(name)
+      && state === "stopped") {
+      state = "waiting";
+    }
+    this.setService(name, state, message, false);
+  }
+
+  _effectivePiBaseUrl() {
+    return this.config.network.mode === "field" ? FIELD_PI_AGENT_URL : this.config.pi.base_url;
+  }
+
+  _effectivePiBackendUrl() {
+    return this.config.network.mode === "field" ? FIELD_BACKEND_URL : this.config.pi.backend_url;
+  }
+
+  _effectiveSitlBackendUrl() {
+    return this.config.network.mode === "field" ? FIELD_BACKEND_URL : this.config.sitl.backend_url;
+  }
+
+  _recordPiHealth(payload) {
+    const evidence = payload?.evidence ?? {};
+    const delivery = payload?.delivery ?? {};
+    this.networkMetrics.pending_detections = Number(evidence.metadata_pending ?? 0);
+    this.networkMetrics.pending_evidence = Number(evidence.pending ?? 0);
+    this.networkMetrics.quarantined_evidence = Number(evidence.quarantined ?? 0);
+    this.networkMetrics.last_successful_detection_delivery = evidence.last_successful_detection_delivery ?? null;
+    this.networkMetrics.backend_reachable_from_pi = delivery.stale === false
+      ? delivery.state === "online" ? true : delivery.state === "offline" ? false : null
+      : null;
+  }
+
+  _networkSnapshot() {
+    const needsPi = this.config.camera.mode !== "none" || this.config.vehicle.mode === "px4_hardware";
+    const piState = this.services.raspberry_pi.state;
+    const backendState = this.services.backend.state;
+    const piReachable = needsPi ? piState === "running" ? true : piState === "failed" ? false : null : null;
+    const backendReachable = backendState === "running" ? true : backendState === "failed" ? false : null;
+    const remoteBackend = needsPi ? this.networkMetrics.backend_reachable_from_pi : null;
+    const offline = backendReachable === false || piReachable === false || remoteBackend === false;
+    const incomplete = backendReachable !== true || (needsPi && (piReachable !== true || remoteBackend !== true));
+    return {
+      mode: this.config.network.mode,
+      state: offline ? "offline" : incomplete ? "degraded" : "online",
+      ground_station_ip: this.config.network.mode === "field" ? "10.10.10.1" : null,
+      pi_ip: this.config.network.mode === "field" ? "10.10.10.2" : null,
+      pi_reachable: piReachable,
+      backend_reachable: backendReachable,
+      backend_reachable_from_pi: remoteBackend,
+      pi_latency_ms: this.networkMetrics.pi_latency_ms,
+      backend_latency_ms: this.networkMetrics.backend_latency_ms,
+      backend_from_pi_latency_ms: this.networkMetrics.backend_from_pi_latency_ms,
+      last_successful_detection_delivery: this.networkMetrics.last_successful_detection_delivery,
+      pending_detections: this.networkMetrics.pending_detections,
+      pending_evidence: this.networkMetrics.pending_evidence,
+      quarantined_evidence: this.networkMetrics.quarantined_evidence,
+      store_and_forward_active: true,
+      live_video_state: this.config.network.mode === "field" ? "disabled" : "available",
+    };
   }
 
   log(service, stream, message) {
@@ -163,7 +252,16 @@ class LauncherOrchestrator {
       if (this.config.vehicle.mode === "px4_hardware") {
         await this._stopOwnedSitlProcesses("Disabled by physical monitor-only profile");
       }
-      await this._startPiServices();
+      try {
+        await this._startPiServices();
+      } catch (error) {
+        if (this.config.vehicle.mode !== "px4_sitl") throw error;
+        this.log("launcher", "stderr", `Pi edge pipeline is degraded; continuing independent SITL startup: ${error.message}`);
+        this.setService("raspberry_pi", "running", "Authenticated Pi agent is online; camera pipeline is degraded", false);
+        this.setService("camera", "degraded", `Configured camera is unavailable: ${error.message}`, false);
+        this.setService("ai_detector", "waiting", "Pi inference is waiting for a reachable real camera", false);
+        this.setService("evidence_pipeline", "waiting", "Durable evidence pipeline is idle until real inference starts", false);
+      }
       if (this.config.vehicle.mode === "px4_sitl") await this._startSitl();
       else {
         this._enforcePhysicalSafetyState();
@@ -263,7 +361,7 @@ class LauncherOrchestrator {
       response = await this._piRequest("/v1/system/start", "POST", {
         camera: this.config.camera,
         vehicle: this.config.vehicle,
-        backend_url: this.config.pi.backend_url,
+        backend_url: this._effectivePiBackendUrl(),
       });
     } catch (error) {
       this.setService("raspberry_pi", "failed", `Pi startup failed: ${error.message}`, false);
@@ -271,14 +369,14 @@ class LauncherOrchestrator {
       throw error;
     }
     this.setService("raspberry_pi", "running", "Authenticated Pi agent responded", false);
+    this._recordPiHealth(response);
     this.ownedPi = true;
     const remoteNames = this.config.vehicle.mode === "px4_hardware"
       ? ["camera", "ai_detector", "evidence_pipeline", "telemetry", "vehicle"]
       : ["camera", "ai_detector", "evidence_pipeline"];
     for (const name of remoteNames) {
       if (response.services?.[name]) {
-        const remote = response.services[name];
-        this.setService(name, remote.state, remote.message, false);
+        this._applyPiService(name, response.services[name]);
       }
     }
   }
@@ -310,7 +408,7 @@ class LauncherOrchestrator {
     const sitl = this.config.sitl;
     const wsl = ["-d", sitl.distribution];
     const workerPrefix = [...wsl, "--cd", sitl.project_path, "--exec", "env",
-      "VEHICLE_PROVIDER=mavsdk", "VEHICLE_SOURCE=px4_sitl", `BACKEND_URL=${sitl.backend_url}`];
+      "VEHICLE_PROVIDER=mavsdk", "VEHICLE_SOURCE=px4_sitl", `BACKEND_URL=${this._effectiveSitlBackendUrl()}`];
     if (name === "px4") return {
       args: [...wsl, "--cd", sitl.px4_path, "--exec", "env", `HEADLESS=${sitl.headless ? "1" : "0"}`, "make", "px4_sitl", "gz_x500"],
       starting: "Launching PX4 SITL and Gazebo in WSL2",
@@ -360,11 +458,13 @@ class LauncherOrchestrator {
       try {
         const remote = await this._piRequest("/v1/health", "GET");
         this.setService("raspberry_pi", "running", "Authenticated Pi agent health check passed", false);
+        this._recordPiHealth(remote);
         const remoteNames = this.config.vehicle.mode === "px4_hardware"
           ? ["camera", "ai_detector", "evidence_pipeline", "telemetry"]
           : ["camera", "ai_detector", "evidence_pipeline"];
         for (const name of remoteNames) {
-          if (remote.services?.[name]) this.setService(name, remote.services[name].state, remote.services[name].message, false);
+          if (!remote.services?.[name]) continue;
+          this._applyPiService(name, remote.services[name]);
         }
       } catch (error) {
         this.setService("raspberry_pi", "failed", `Pi agent health failed: ${error.message}`, false);
@@ -478,15 +578,22 @@ class LauncherOrchestrator {
   }
 
   async _piRequest(endpoint, method, body) {
-    const response = await this.fetch(`${this.config.pi.base_url}${endpoint}`, {
-      method,
-      headers: { "content-type": "application/json", authorization: `Bearer ${this.piAgentToken}` },
-      body: method === "GET" ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(`Pi agent ${endpoint} returned ${response.status}: ${payload.error ?? "unknown error"}`);
-    return payload;
+    const started = Date.now();
+    try {
+      const response = await this.fetch(`${this._effectivePiBaseUrl()}${endpoint}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${this.piAgentToken}` },
+        body: method === "GET" ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      });
+      this.networkMetrics.pi_latency_ms = Date.now() - started;
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(`Pi agent ${endpoint} returned ${response.status}: ${payload.error ?? "unknown error"}`);
+      return payload;
+    } catch (error) {
+      this.networkMetrics.pi_latency_ms = null;
+      throw error;
+    }
   }
 }
 

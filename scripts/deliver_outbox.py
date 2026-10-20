@@ -23,8 +23,13 @@ def main() -> int:
         "--url",
         default=os.environ.get("BACKEND_URL", "http://localhost:3000/api/detections"),
     )
+    parser.add_argument("--watch", action="store_true")
     args = parser.parse_args()
     outbox = Outbox(args.outbox)
+    if args.watch:
+        from ai.transport.worker import DeliveryWorker
+        DeliveryWorker(outbox, args.url, telemetry_outbox=TelemetryOutbox(args.outbox)).run()
+        return 0
     summary = deliver_pending(outbox, args.url)
     evidence = deliver_evidence_pending(outbox, args.url)
     telemetry = deliver_telemetry_pending(TelemetryOutbox(args.outbox), args.url)

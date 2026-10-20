@@ -6,7 +6,8 @@ const fs = require("node:fs/promises");
 const { LauncherOrchestrator } = require("../src/launcher/orchestrator");
 const { LocalProcessRunner } = require("../src/launcher/process-runner");
 const {
-  SITL_MISSION_ADDRESS, SITL_TELEMETRY_ADDRESS, cloneDefaults, validateLauncherConfig,
+  SITL_MISSION_ADDRESS, SITL_TELEMETRY_ADDRESS, cloneDefaults, migratePersistedLauncherConfig,
+  validateLauncherConfig,
 } = require("../src/launcher/validation");
 const { loadLauncherSecrets, parseSecretEnvironment } = require("../src/launcher/secrets");
 
@@ -54,6 +55,7 @@ function harness(overrides = {}) {
 test("launcher configuration validates fixed camera and vehicle profiles", () => {
   const defaults = cloneDefaults();
   assert.equal(validateLauncherConfig(defaults).success, true);
+  assert.equal(defaults.network.mode, "normal");
   assert.equal(defaults.sitl.distribution, "Ubuntu-24.04");
   assert.equal(defaults.sitl.px4_path, "/home/paltr/PX4-Autopilot");
   assert.equal(defaults.sitl.project_path, "/mnt/c/Users/paltr/OneDrive/Dokumen/New project/Disaster");
@@ -70,6 +72,100 @@ test("launcher configuration validates fixed camera and vehicle profiles", () =>
   const wrongTelemetryPort = cloneDefaults();
   wrongTelemetryPort.sitl.telemetry_address = "udpin://0.0.0.0:1";
   assert.match(validateLauncherConfig(wrongTelemetryPort).errors.join(" "), /14550/);
+  const invalidNetwork = cloneDefaults();
+  invalidNetwork.network.mode = "public-internet";
+  assert.match(validateLauncherConfig(invalidNetwork).errors.join(" "), /network.mode/);
+});
+
+test("legacy launcher configuration gains normal network defaults without losing valid endpoints", () => {
+  const legacy = cloneDefaults();
+  delete legacy.network;
+  legacy.camera.url = "http://192.0.2.8:8080/shot.jpg";
+  legacy.pi.base_url = "http://192.0.2.12:8765";
+  legacy.pi.backend_url = "http://192.0.2.9:3000/api/detections";
+  const migrated = migratePersistedLauncherConfig(legacy);
+  const validated = validateLauncherConfig(migrated);
+
+  assert.equal(validated.success, true);
+  assert.equal(validated.data.network.mode, "normal");
+  assert.equal(validated.data.camera.url, "http://192.0.2.8:8080/shot.jpg");
+  assert.equal(validated.data.pi.base_url, "http://192.0.2.12:8765");
+  assert.equal(validated.data.pi.backend_url, "http://192.0.2.9:3000/api/detections");
+});
+
+test("launcher configuration migration preserves an explicit field profile", () => {
+  const config = cloneDefaults();
+  config.network.mode = "field";
+  const migrated = migratePersistedLauncherConfig(config);
+  assert.equal(validateLauncherConfig(migrated).data.network.mode, "field");
+});
+
+test("field profile applies private Pi and backend endpoints without overwriting normal values", async () => {
+  const piCalls = [];
+  const deliveredAt = "2026-10-20T12:00:00+00:00";
+  const fetchImpl = async (url, options = {}) => {
+    if (String(url).includes(":8765")) {
+      piCalls.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+      return { ok: true, status: 200, json: async () => ({
+        services: {
+          camera: { state: "running", message: "Decoded frames" },
+          ai_detector: { state: "running", message: "Inference running" },
+          evidence_pipeline: { state: "running", message: "Delivery running" },
+        },
+        evidence: { metadata_pending: 2, pending: 1, quarantined: 0, last_successful_detection_delivery: deliveredAt },
+        delivery: { state: "online", stale: false },
+      }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { runner, orchestrator } = harness({ fetchImpl });
+  const config = cloneDefaults();
+  config.network.mode = "field";
+  config.camera.mode = "network";
+  config.camera.url = "http://192.0.2.8:8080/shot.jpg";
+  config.pi.base_url = "http://192.0.2.12:8765";
+  config.pi.backend_url = "http://192.0.2.9:3000/api/detections";
+  config.sitl.backend_url = "http://192.0.2.9:3000/api/detections";
+  await orchestrator.saveConfig(config);
+
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+
+  assert.equal(piCalls[0].url, "http://10.10.10.2:8765/v1/system/start");
+  assert.equal(piCalls[0].body.backend_url, "http://10.10.10.1:3000/api/detections");
+  for (const name of ["telemetry", "mission_worker"]) {
+    const process = runner.started.find((entry) => entry.name === name);
+    assert.equal(process.args.includes("BACKEND_URL=http://10.10.10.1:3000/api/detections"), true);
+  }
+  assert.equal(orchestrator.config.pi.base_url, "http://192.0.2.12:8765");
+  assert.equal(orchestrator.config.pi.backend_url, "http://192.0.2.9:3000/api/detections");
+  const network = orchestrator.snapshot().network;
+  assert.equal(network.state, "online");
+  assert.equal(network.pi_ip, "10.10.10.2");
+  assert.equal(network.pending_detections, 2);
+  assert.equal(network.pending_evidence, 1);
+  assert.equal(network.last_successful_detection_delivery, deliveredAt);
+  assert.equal(network.live_video_state, "disabled");
+});
+
+test("normal profile uses its saved Pi and delivery endpoints", async () => {
+  let call;
+  const fetchImpl = async (url, options = {}) => {
+    if (String(url).includes(":8765")) {
+      call = { url: String(url), body: JSON.parse(options.body) };
+      return { ok: true, status: 200, json: async () => ({ services: {} }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { orchestrator } = harness({ fetchImpl });
+  const config = cloneDefaults();
+  config.camera.mode = "network";
+  config.pi.base_url = "http://192.0.2.12:8765";
+  config.pi.backend_url = "http://192.0.2.9:3000/api/detections";
+  await orchestrator.saveConfig(config);
+  await orchestrator._startPiServices();
+  assert.equal(call.url, "http://192.0.2.12:8765/v1/system/start");
+  assert.equal(call.body.backend_url, "http://192.0.2.9:3000/api/detections");
+  assert.equal(orchestrator.snapshot().network.live_video_state, "available");
 });
 
 test("local runner records early exit diagnostics and clears owned registry on stop", async () => {
@@ -166,7 +262,7 @@ test("dashboard health immediately recovers a previous failure after HTTP 200", 
 test("SITL profile starts existing PX4, telemetry and mission workers", async () => {
   const { runner, orchestrator } = harness();
   const config = cloneDefaults();
-  config.sitl.backend_url = "http://192.168.1.9:3000/api/detections";
+  config.sitl.backend_url = "http://192.0.2.9:3000/api/detections";
   assert.equal((await orchestrator.saveConfig(config)).success, true);
   orchestrator.startSystem();
   await orchestrator.waitForIdle();
@@ -176,10 +272,74 @@ test("SITL profile starts existing PX4, telemetry and mission workers", async ()
   assert.equal(telemetry.args.includes(`MAVSDK_SYSTEM_ADDRESS=${SITL_TELEMETRY_ADDRESS}`), true);
   assert.equal(mission.args.includes(`MAVSDK_SYSTEM_ADDRESS=${SITL_MISSION_ADDRESS}`), true);
   assert.equal(mission.args.includes(`MAVSDK_SYSTEM_ADDRESS=${SITL_TELEMETRY_ADDRESS}`), false);
-  assert.equal(telemetry.args.includes("BACKEND_URL=http://192.168.1.9:3000/api/detections"), true);
-  assert.equal(mission.args.includes("BACKEND_URL=http://192.168.1.9:3000/api/detections"), true);
+  assert.equal(telemetry.args.includes("BACKEND_URL=http://192.0.2.9:3000/api/detections"), true);
+  assert.equal(mission.args.includes("BACKEND_URL=http://192.0.2.9:3000/api/detections"), true);
   assert.equal(orchestrator.executionEnvironment(), "px4_sitl");
   assert.equal(orchestrator.snapshot().system_state, "degraded"); // no-camera services are intentionally waiting
+});
+
+test("offline Pi camera degrades independently and does not block SITL startup", async () => {
+  const { runner, orchestrator } = harness({
+    fetchImpl: async (url) => {
+      if (String(url).includes(":8765")) throw new Error("camera unreachable");
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  const config = cloneDefaults();
+  config.camera.mode = "network";
+  config.camera.url = "http://192.168.1.50:8080/video";
+  await orchestrator.saveConfig(config);
+
+  orchestrator.startSystem();
+  await orchestrator.waitForIdle();
+
+  assert.deepEqual(runner.started.map((entry) => entry.name), ["px4", "telemetry", "mission_worker"]);
+  assert.equal(orchestrator.services.raspberry_pi.state, "running");
+  assert.equal(orchestrator.services.camera.state, "degraded");
+  assert.equal(orchestrator.services.ai_detector.state, "waiting");
+  assert.equal(orchestrator.services.vehicle.state, "running");
+  assert.equal(orchestrator.snapshot().system_state, "degraded");
+  assert.equal(orchestrator.executionEnvironment(), "px4_sitl");
+});
+
+test("Pi camera recovery states normalize safely and recover to running", async () => {
+  let cameraState = "source_unavailable";
+  const fetchImpl = async (url) => {
+    if (String(url).includes(":8765")) return { ok: true, status: 200, json: async () => ({ services: {
+      camera: { state: cameraState, message: "Detector capture state" },
+      ai_detector: { state: "running", message: "Detector process running" },
+      evidence_pipeline: { state: "running", message: "Delivery worker running" },
+    } }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { orchestrator } = harness({ fetchImpl });
+  const config = cloneDefaults();
+  config.camera.mode = "network";
+  config.camera.url = "http://192.0.2.8:8080/shot.jpg";
+  await orchestrator.saveConfig(config);
+
+  orchestrator.startSystem(); await orchestrator.waitForIdle();
+  assert.equal(orchestrator.services.camera.state, "waiting");
+
+  cameraState = "recovering";
+  await orchestrator._refreshRuntimeHealth();
+  assert.equal(orchestrator.services.camera.state, "degraded");
+
+  cameraState = "permanently_failed";
+  await orchestrator._refreshRuntimeHealth();
+  assert.equal(orchestrator.services.camera.state, "degraded");
+  assert.match(orchestrator.services.camera.message, /configured camera is unavailable/i);
+
+  cameraState = "running";
+  await orchestrator._refreshRuntimeHealth();
+  assert.equal(orchestrator.services.camera.state, "running");
+});
+
+test("unsupported Pi service states become explicit failures instead of crashing status", () => {
+  const { orchestrator } = harness();
+  orchestrator._applyPiService("ai_detector", { state: "mystery", message: "unexpected" });
+  assert.equal(orchestrator.services.ai_detector.state, "failed");
+  assert.match(orchestrator.services.ai_detector.message, /unsupported state mystery/i);
 });
 
 test("SITL process is not marked running when the spawned child exits during startup", async () => {
@@ -232,7 +392,7 @@ test("configuration recovery restarts only affected workers with the current bac
   const { runner, orchestrator } = harness();
   orchestrator.startSystem(); await orchestrator.waitForIdle();
   const updated = structuredClone(orchestrator.config);
-  updated.sitl.backend_url = "http://192.168.1.9:3000/api/detections";
+  updated.sitl.backend_url = "http://192.0.2.9:3000/api/detections";
   await orchestrator.saveConfig(updated);
   assert.equal(orchestrator.snapshot().recovery_required, true);
   assert.equal(orchestrator.services.telemetry.state, "degraded");
@@ -241,7 +401,7 @@ test("configuration recovery restarts only affected workers with the current bac
   assert.equal(runner.started.filter((entry) => entry.name === "telemetry").length, 2);
   assert.equal(runner.started.filter((entry) => entry.name === "mission_worker").length, 2);
   const freshWorkers = runner.started.slice(-2);
-  for (const worker of freshWorkers) assert.equal(worker.args.includes("BACKEND_URL=http://192.168.1.9:3000/api/detections"), true);
+  for (const worker of freshWorkers) assert.equal(worker.args.includes("BACKEND_URL=http://192.0.2.9:3000/api/detections"), true);
 });
 
 test("recovery restarts a dead owned worker even when its UI state says waiting", async () => {
@@ -261,12 +421,14 @@ test("persisted legacy endpoint values migrate without losing Pi configuration",
   try {
     const configPath = path.join(directory, "launcher-config.json");
     const config = cloneDefaults();
+    delete config.network;
     config.pi.base_url = "http://192.168.1.77:8765";
     config.sitl.telemetry_address = "udpin://0.0.0.0:1";
     await fs.writeFile(configPath, JSON.stringify(config));
     const { orchestrator } = harness({ rootDir: directory, configPath });
     await orchestrator.initialize();
     assert.equal(orchestrator.config.pi.base_url, "http://192.168.1.77:8765");
+    assert.equal(orchestrator.config.network.mode, "normal");
     assert.equal(orchestrator.config.sitl.telemetry_address, SITL_TELEMETRY_ADDRESS);
     assert.equal(orchestrator.config.sitl.mission_address, SITL_MISSION_ADDRESS);
   } finally {
@@ -356,9 +518,9 @@ test("stop terminates only launcher-owned SITL processes", async () => {
 test("control mutations require loopback or a constant-time bearer token", () => {
   const { orchestrator } = harness({ controlToken: "c".repeat(32) });
   assert.equal(orchestrator.isAuthorized({ socket: { remoteAddress: "127.0.0.1" }, headers: {} }), false);
-  assert.equal(orchestrator.isAuthorized({ socket: { remoteAddress: "192.168.1.8" }, headers: {} }), false);
-  assert.equal(orchestrator.isAuthorized({ socket: { remoteAddress: "192.168.1.8" }, headers: { authorization: `Bearer ${"c".repeat(32)}` } }), true);
+  assert.equal(orchestrator.isAuthorized({ socket: { remoteAddress: "192.0.2.8" }, headers: {} }), false);
+  assert.equal(orchestrator.isAuthorized({ socket: { remoteAddress: "192.0.2.8" }, headers: { authorization: `Bearer ${"c".repeat(32)}` } }), true);
   const localOnly = harness({ controlToken: "" }).orchestrator;
   assert.equal(localOnly.isAuthorized({ socket: { remoteAddress: "127.0.0.1" }, headers: {} }), true);
-  assert.equal(localOnly.isAuthorized({ socket: { remoteAddress: "192.168.1.8" }, headers: {} }), false);
+  assert.equal(localOnly.isAuthorized({ socket: { remoteAddress: "192.0.2.8" }, headers: {} }), false);
 });

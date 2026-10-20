@@ -12,8 +12,20 @@ export default async function StatusPage() {
     fetchSystemStatus(), fetchSummary(), fetchLauncherStatus().catch(() => null),
   ]);
   const vehicle = health?.vehicle;
-  const running = launcher?.services.filter((service) => service.state === 'running').length ?? 0;
-  const total = launcher?.services.length ?? 0;
+  const expectedServices = new Set(['database', 'backend', 'dashboard']);
+  if (launcher?.config.camera.mode === 'laptop_network') {
+    ['camera', 'ai_detector', 'evidence_pipeline'].forEach((name) => expectedServices.add(name));
+  } else if (launcher?.config.camera.mode !== 'none') {
+    ['raspberry_pi', 'camera', 'ai_detector', 'evidence_pipeline'].forEach((name) => expectedServices.add(name));
+  }
+  if (launcher?.config.vehicle.mode === 'px4_sitl') {
+    ['px4', 'vehicle', 'telemetry', 'mission_worker'].forEach((name) => expectedServices.add(name));
+  } else if (launcher?.config.vehicle.mode === 'px4_hardware') {
+    ['raspberry_pi', 'vehicle', 'telemetry'].forEach((name) => expectedServices.add(name));
+  }
+  const requiredServices = launcher?.services.filter((service) => expectedServices.has(service.name)) ?? [];
+  const running = requiredServices.filter((service) => service.state === 'running').length;
+  const total = requiredServices.length;
   const readiness = total ? Math.round((running / total) * 100) : 0;
 
   return (
@@ -47,9 +59,18 @@ export default async function StatusPage() {
 
       <section className="bg-panel border border-line rounded overflow-hidden">
         <div className="p-3 border-b border-line flex justify-between gap-3"><strong className="uppercase tracking-wider">Launcher service matrix</strong><span className={launcher ? 'text-green-700 font-bold' : 'text-red-700 font-bold'}>{launcher ? 'AUTHENTICATED STATUS' : 'UNAVAILABLE'}</span></div>
-        {launcher ? <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 p-3">{launcher.services.map((service) => (
-          <div key={service.name} className="p-2.5 bg-inset border border-line rounded flex items-start gap-2"><span className={'w-2 h-2 mt-1 rounded-full shrink-0 ' + (service.state === 'running' ? 'bg-green-500' : service.state === 'failed' ? 'bg-red-500' : 'bg-orange-500')} /><div className="min-w-0 flex-1"><div className="flex justify-between gap-2"><strong>{labels[service.name] ?? service.name}</strong><span className="uppercase text-muted">{service.state}</span></div><p className="text-[11px] text-muted mt-1">{service.message}</p></div></div>
-        ))}</div> : <div className="p-6 text-red-700">Launcher API unavailable. Backend health remains independent.</div>}
+        {launcher ? <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 p-3">{launcher.services.map((service) => {
+          const required = expectedServices.has(service.name);
+          const safeBypass = !required && service.name === 'raspberry_pi';
+          const stateLabel = safeBypass ? 'bypassed · ok' : required ? service.state : 'not required';
+          const dotColor = safeBypass ? 'bg-green-500' : !required ? 'bg-slate-400' : service.state === 'running' ? 'bg-green-500' : service.state === 'failed' ? 'bg-red-500' : 'bg-orange-500';
+          return (
+            <div key={service.name} className={'p-2.5 border rounded flex items-start gap-2 ' + (safeBypass ? 'bg-green-50 border-green-200' : required ? 'bg-inset border-line' : 'bg-slate-50 border-slate-200 opacity-75')}>
+              <span className={'w-2 h-2 mt-1 rounded-full shrink-0 ' + dotColor} />
+              <div className="min-w-0 flex-1"><div className="flex justify-between gap-2"><strong>{labels[service.name] ?? service.name}</strong><span className={'uppercase ' + (safeBypass ? 'text-green-700 font-bold' : 'text-muted')}>{stateLabel}</span></div><p className={'text-[11px] mt-1 ' + (safeBypass ? 'text-green-800' : 'text-muted')}>{service.message}</p></div>
+            </div>
+          );
+        })}</div> : <div className="p-6 text-red-700">Launcher API unavailable. Backend health remains independent.</div>}
       </section>
     </div>
   );

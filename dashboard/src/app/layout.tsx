@@ -25,8 +25,8 @@ export default function RootLayout({
             </div>
           </div>
           <footer className="raksha-footer">
-            <span>RAKSHA AI · DISASTER RUNTIME</span>
-            <div><span>DATALINK: LIVE API</span><span>MODE: EDGE OPERATIONS</span></div>
+            <span>RAKSHA AI · HUMAN-IN-THE-LOOP DISASTER OPERATIONS</span>
+            <div><span>LIVE AND PRESENTATION DATA ARE LABELLED</span><span>FLIGHT ACTIONS REQUIRE EXPLICIT CONTROL</span></div>
           </footer>
         </div>
       </body>

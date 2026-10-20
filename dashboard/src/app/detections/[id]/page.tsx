@@ -1,4 +1,5 @@
 import { fetchDetection, getEvidenceUrl } from '../../../lib/api';
+import { formatUtcDateTime } from '../../../lib/format';
 import Link from 'next/link';
 import Image from 'next/image';
 import styles from './page.module.css';
@@ -27,7 +28,7 @@ export default async function DetectionDetail({ params }: { params: Promise<{ id
           <h3>Metadata</h3>
           <table className={styles.metaTable}>
             <tbody>
-              <tr><th>Time</th><td>{new Date(detection.timestamp).toLocaleString()}</td></tr>
+              <tr><th>Time</th><td>{formatUtcDateTime(detection.timestamp)}</td></tr>
               <tr><th>Source</th><td>{detection.source}</td></tr>
               <tr><th>Camera</th><td>{detection.camera}</td></tr>
               <tr><th>People Count</th><td>{detection.person_count}</td></tr>

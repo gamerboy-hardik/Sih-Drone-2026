@@ -62,7 +62,7 @@ def deliver_pending(
             outbox.mark_delivered(item.detection_id)
             delivered += 1
         except (OSError, RuntimeError, urllib.error.URLError) as error:
-            outbox.mark_failed(item.detection_id, str(error))
+            outbox.mark_failed(item.detection_id, str(error), now=now)
             failed += 1
     return DeliverySummary(attempted, delivered, failed)
 

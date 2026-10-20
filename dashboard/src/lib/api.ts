@@ -80,10 +80,12 @@ export interface MissionInput {
 }
 
 export type LauncherServiceState = 'stopped' | 'starting' | 'running' | 'waiting' | 'degraded' | 'failed';
-export type LauncherCameraMode = 'v4l2' | 'android_usb' | 'network' | 'none';
-export type LauncherVehicleMode = 'px4_sitl' | 'px4_hardware';
+export type LauncherCameraMode = 'v4l2' | 'android_usb' | 'network' | 'laptop_network' | 'none';
+export type LauncherVehicleMode = 'px4_sitl' | 'px4_hardware' | 'none';
+export type LauncherNetworkMode = 'normal' | 'field';
 
 export interface LauncherConfig {
+  network: { mode: LauncherNetworkMode };
   camera: { mode: LauncherCameraMode; device: string; url: string };
   vehicle: { mode: LauncherVehicleMode; system_address: string };
   pi: { base_url: string; backend_url: string };
@@ -92,6 +94,48 @@ export interface LauncherConfig {
     telemetry_address: string; mission_address: string; backend_url: string; headless: boolean;
   };
   dashboard_url: string;
+}
+
+type LauncherConfigPayload = Partial<Omit<LauncherConfig, 'network' | 'camera' | 'vehicle' | 'pi' | 'sitl'>> & {
+  network?: Partial<LauncherConfig['network']> | null;
+  camera?: Partial<LauncherConfig['camera']> | null;
+  vehicle?: Partial<LauncherConfig['vehicle']> | null;
+  pi?: Partial<LauncherConfig['pi']> | null;
+  sitl?: Partial<LauncherConfig['sitl']> | null;
+};
+
+const DEFAULT_LAUNCHER_CONFIG: LauncherConfig = {
+  network: { mode: 'normal' },
+  camera: { mode: 'none', device: '/dev/video0', url: 'http://127.0.0.1:8080/video' },
+  vehicle: { mode: 'px4_sitl', system_address: 'udpin://0.0.0.0:14550' },
+  pi: { base_url: 'http://127.0.0.1:8765', backend_url: 'http://127.0.0.1:3000/api/detections' },
+  sitl: {
+    distribution: 'Ubuntu-24.04',
+    px4_path: '/home/operator/PX4-Autopilot',
+    project_path: '/mnt/c/RAKSHA/Disaster',
+    telemetry_address: 'udpin://0.0.0.0:14550',
+    mission_address: 'udpin://0.0.0.0:14540',
+    backend_url: 'http://127.0.0.1:3000/api/detections',
+    headless: true,
+  },
+  dashboard_url: 'http://127.0.0.1:3001',
+};
+
+export function normalizeLauncherConfig(value?: LauncherConfigPayload | null): LauncherConfig {
+  const requestedNetworkMode = value?.network?.mode;
+  return {
+    ...DEFAULT_LAUNCHER_CONFIG,
+    ...value,
+    network: {
+      ...DEFAULT_LAUNCHER_CONFIG.network,
+      ...value?.network,
+      mode: requestedNetworkMode === 'field' ? 'field' : 'normal',
+    },
+    camera: { ...DEFAULT_LAUNCHER_CONFIG.camera, ...value?.camera },
+    vehicle: { ...DEFAULT_LAUNCHER_CONFIG.vehicle, ...value?.vehicle },
+    pi: { ...DEFAULT_LAUNCHER_CONFIG.pi, ...value?.pi },
+    sitl: { ...DEFAULT_LAUNCHER_CONFIG.sitl, ...value?.sitl },
+  };
 }
 
 export interface LauncherStatus {
@@ -103,6 +147,24 @@ export interface LauncherStatus {
   services: { name: string; state: LauncherServiceState; message: string; updated_at: string; owned: boolean }[];
   logs: { timestamp: string; service: string; stream: string; message: string }[];
   safety: { physical_vehicle_monitor_only: boolean; mission_execution_enabled: boolean };
+  network?: {
+    mode: LauncherNetworkMode;
+    state: 'online' | 'degraded' | 'offline';
+    ground_station_ip: string | null;
+    pi_ip: string | null;
+    pi_reachable: boolean | null;
+    backend_reachable: boolean | null;
+    backend_reachable_from_pi: boolean | null;
+    pi_latency_ms: number | null;
+    backend_latency_ms: number | null;
+    backend_from_pi_latency_ms: number | null;
+    last_successful_detection_delivery: string | null;
+    pending_detections: number;
+    pending_evidence: number;
+    quarantined_evidence: number;
+    store_and_forward_active: boolean;
+    live_video_state: 'available' | 'disabled';
+  };
 }
 
 export async function fetchSummary() {
@@ -212,7 +274,8 @@ export function getEvidenceUrl(filename: string) {
 export async function fetchLauncherStatus(): Promise<LauncherStatus> {
   const response = await fetch(`${API_BASE_URL}/launcher/status`, { cache: 'no-store' });
   if (!response.ok) throw new Error(`Launcher status failed (HTTP ${response.status})`);
-  return response.json();
+  const payload = await response.json() as LauncherStatus & { config?: LauncherConfigPayload };
+  return { ...payload, config: normalizeLauncherConfig(payload.config) };
 }
 
 async function launcherMutation(path: string, token: string, body?: LauncherConfig): Promise<LauncherStatus | LauncherConfig> {
@@ -229,8 +292,9 @@ async function launcherMutation(path: string, token: string, body?: LauncherConf
   return payload;
 }
 
-export function saveLauncherConfig(config: LauncherConfig, token: string) {
-  return launcherMutation('/config', token, config) as Promise<LauncherConfig>;
+export async function saveLauncherConfig(config: LauncherConfig, token: string) {
+  const payload = await launcherMutation('/config', token, config) as LauncherConfigPayload;
+  return normalizeLauncherConfig(payload);
 }
 
 export function runLauncherAction(action: 'start' | 'stop' | 'restart-failed', token: string) {

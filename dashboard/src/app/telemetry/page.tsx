@@ -1,6 +1,7 @@
 import { Battery, Eye, Plane, Satellite } from 'lucide-react';
 import { fetchTelemetry, type VehicleTelemetryRecord } from '../../lib/api';
 import AutoRefresh from '../../components/AutoRefresh';
+import { formatUtcDateTime, formatUtcTime } from '../../lib/format';
 
 const numeric = (value: number | null, suffix = '', digits = 1) => value == null ? 'Unavailable' : value.toFixed(digits) + suffix;
 
@@ -29,7 +30,7 @@ export default async function TelemetryPage() {
 
           <section className="bg-panel border border-line rounded p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between pb-3 border-b border-line gap-2">
-              <div className="flex items-center gap-3"><div className="w-9 h-9 rounded bg-hover border border-line-strong flex items-center justify-center font-mono font-bold">01</div><div><h2 className="text-sm font-bold font-mono">LIVE VEHICLE DETAIL <span className="text-xs px-2 py-0.5 rounded bg-inset text-secondary border border-line">{latest.flight_mode ?? 'MODE UNAVAILABLE'}</span></h2><p className="text-[13px] text-muted font-mono">{new Date(latest.timestamp).toLocaleString()}</p></div></div>
+              <div className="flex items-center gap-3"><div className="w-9 h-9 rounded bg-hover border border-line-strong flex items-center justify-center font-mono font-bold">01</div><div><h2 className="text-sm font-bold font-mono">LIVE VEHICLE DETAIL <span className="text-xs px-2 py-0.5 rounded bg-inset text-secondary border border-line">{latest.flight_mode ?? 'MODE UNAVAILABLE'}</span></h2><p className="text-[13px] text-muted font-mono">{formatUtcDateTime(latest.timestamp)}</p></div></div>
               <span className={'text-xs font-mono font-bold ' + (latest.connected ? 'text-green-700' : 'text-red-700')}>{latest.connected ? 'CONNECTED' : 'DISCONNECTED'} · {latest.armed == null ? 'ARM UNKNOWN' : latest.armed ? 'ARMED' : 'DISARMED'}</span>
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs">
@@ -85,5 +86,5 @@ function Sensor({ icon, label, value, detail }: { icon: React.ReactNode; label: 
 }
 
 function TelemetryRow({ item }: { item: VehicleTelemetryRecord }) {
-  return <tr className="border-b border-line hover:bg-inset"><td className="p-3 font-mono">{new Date(item.timestamp).toLocaleTimeString()}</td><td className="p-3">{item.vehicle_source}</td><td className="p-3">{item.connected ? 'Connected' : 'Disconnected'}</td><td className="p-3 font-mono">{item.latitude != null && item.longitude != null ? item.latitude.toFixed(6) + ', ' + item.longitude.toFixed(6) : 'Unavailable'}</td><td className="p-3">{numeric(item.relative_altitude_m, ' m')} / {numeric(item.absolute_altitude_m, ' m')}</td><td className="p-3">{numeric(item.heading_deg, '°', 0)}</td><td className="p-3">{numeric(item.velocity_mps, ' m/s')}</td><td className="p-3">{numeric(item.battery_percentage, '%', 0)}</td><td className="p-3">{item.flight_mode ?? 'Unavailable'}</td></tr>;
+  return <tr className="border-b border-line hover:bg-inset"><td className="p-3 font-mono">{formatUtcTime(item.timestamp)}</td><td className="p-3">{item.vehicle_source}</td><td className="p-3">{item.connected ? 'Connected' : 'Disconnected'}</td><td className="p-3 font-mono">{item.latitude != null && item.longitude != null ? item.latitude.toFixed(6) + ', ' + item.longitude.toFixed(6) : 'Unavailable'}</td><td className="p-3">{numeric(item.relative_altitude_m, ' m')} / {numeric(item.absolute_altitude_m, ' m')}</td><td className="p-3">{numeric(item.heading_deg, '°', 0)}</td><td className="p-3">{numeric(item.velocity_mps, ' m/s')}</td><td className="p-3">{numeric(item.battery_percentage, '%', 0)}</td><td className="p-3">{item.flight_mode ?? 'Unavailable'}</td></tr>;
 }

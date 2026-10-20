@@ -43,6 +43,7 @@ def create_handler(manager: PiServiceManager, token: str):
                 body = json.loads(self.rfile.read(length) or b"{}")
                 actions = {
                     "/v1/system/start": lambda: manager.start(body),
+                    "/v1/system/reconcile": manager.reconcile,
                     "/v1/system/stop": manager.stop,
                     "/v1/system/restart-failed": manager.restart_failed,
                 }

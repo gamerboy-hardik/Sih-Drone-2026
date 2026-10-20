@@ -37,7 +37,7 @@ npm.cmd --prefix backend audit --omit=dev
 npm.cmd --prefix dashboard audit
 ```
 
-The Python suite includes the live outbox → Express → PostgreSQL test when `TEST_DATABASE_URL` is set. Without it, only that one integration test is skipped; camera hardware is never required.
+The Python suite includes the live detection/evidence and telemetry outbox → Express → PostgreSQL tests when `TEST_DATABASE_URL` is set. Without it, those two integration tests are skipped; camera hardware is never required.
 
 ## Run the API with PostgreSQL
 

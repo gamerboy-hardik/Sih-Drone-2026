@@ -1,6 +1,7 @@
 import { FileText } from 'lucide-react';
 import { fetchDetections, fetchMissions, fetchSummary, fetchTelemetry } from '../../lib/api';
 import ReportActions from '../../components/ReportActions';
+import { formatUtcDateTime } from '../../lib/format';
 
 export default async function ReportsPage() {
   const [summary, detections, missions, telemetry] = await Promise.all([
@@ -69,7 +70,7 @@ export default async function ReportsPage() {
 
         <ReportSection number="4" title="Recent evidence index">
           <div className="space-y-1.5">
-            {detections?.map((item) => <div key={item.detection_id} className="p-2 bg-inset rounded border border-line flex justify-between gap-3"><span><strong>{item.detection_id}</strong> · {item.person_count} person(s)</span><span>{item.latitude == null ? 'NO GPS' : 'GEOLOCATED'} · {new Date(item.timestamp).toLocaleString()}</span></div>) ?? <div>Evidence API unavailable.</div>}
+            {detections?.map((item) => <div key={item.detection_id} className="p-2 bg-inset rounded border border-line flex justify-between gap-3"><span><strong>{item.detection_id}</strong> · {item.person_count} person(s)</span><span>{item.latitude == null ? 'NO GPS' : 'GEOLOCATED'} · {formatUtcDateTime(item.timestamp)}</span></div>) ?? <div>Evidence API unavailable.</div>}
           </div>
         </ReportSection>
 

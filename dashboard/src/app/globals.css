@@ -51,10 +51,12 @@ th, td { font-variant-numeric: tabular-nums; }
 ::selection { color: #182333; background: #dbeafe; }
 :where(button, a, input, select, textarea, [tabindex]):focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
 
-.app-layout { min-height: 100dvh; display: flex; flex-direction: column; background: #f5f7fa; }
-.app-workspace { min-height: 0; flex: 1; display: flex; overflow: hidden; }
+.app-layout { height: 100dvh; min-height: 100dvh; display: flex; flex-direction: column; background: #f5f7fa; }
+.app-workspace { height: 100%; min-height: 0; flex: 1 1 auto; display: flex; overflow: hidden; }
 .main-content { min-width: 0; flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-.page-content { min-width: 0; flex: 1; overflow-y: auto; background: rgba(245,247,250,.95); }
+.page-content { min-width: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; background: radial-gradient(circle at 85% 0%, rgba(219,234,254,.28), transparent 32rem), rgba(245,247,250,.95); }
+.sidebar-shell { min-height: 0; }
+.sidebar-scroll { scrollbar-width: thin; scrollbar-color: #b7c1ce transparent; }
 .raksha-footer { min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; border-top: 1px solid #dce2e9; background: #fff; color: #596579; font: 11px var(--font-mono); }
 .raksha-footer div { display: flex; gap: 16px; }
 
@@ -84,10 +86,17 @@ th, td { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 860px) {
   body { overflow: auto; }
-  .app-layout { min-height: 100dvh; }
-  .app-workspace { flex-direction: column; overflow: visible; }
+  .app-layout { height: auto; min-height: 100dvh; }
+  .app-workspace { height: auto; flex-direction: column; overflow: visible; }
   .main-content, .page-content { overflow: visible; }
+  .raksha-footer { font-size: 10px; }
+  .raksha-footer div { gap: 10px; }
   .ops-page-header { align-items: flex-start; flex-direction: column; }
+}
+
+@media (max-width: 560px) {
+  .raksha-footer { align-items: flex-start; flex-direction: column; padding: 7px 12px; }
+  .raksha-footer div { width: 100%; justify-content: space-between; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -2,6 +2,8 @@ import atexit
 import json
 import os
 import time
+import uuid
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,19 +14,19 @@ try:
     from .detection.event_builder import build_detection_event
     from .telemetry.outbox import TelemetryOutbox
     from .telemetry.reporter import TelemetryReporter
-    from .transport.http_delivery import deliver_evidence_pending, deliver_pending
     from .transport.outbox import Outbox
+    from .transport.worker import DeliveryWorker
     from .vehicle.provider import create_vehicle_provider
-    from .camera_source import open_capture
+    from .camera_source import RecoveringCapture, CaptureUnavailable
 except ImportError:  # Supports direct execution: python ai/person_detection.py
     from detection.yolo11 import postprocess_person_detections, preprocess_image
     from detection.event_builder import build_detection_event
     from telemetry.outbox import TelemetryOutbox
     from telemetry.reporter import TelemetryReporter
-    from transport.http_delivery import deliver_evidence_pending, deliver_pending
     from transport.outbox import Outbox
+    from transport.worker import DeliveryWorker
     from vehicle.provider import create_vehicle_provider
-    from camera_source import open_capture
+    from camera_source import RecoveringCapture, CaptureUnavailable
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -119,8 +121,9 @@ def run_detection_loop(
     while True:
         read_ok, frame = camera.read()
         if not read_ok:
-            print("ERROR: Could not read frame")
-            break
+            detail = getattr(camera, "last_error", "")
+            print(f"ERROR: Could not read frame{f': {detail}' if detail else ''}")
+            raise CaptureUnavailable("camera recovery exhausted")
 
         original_height, original_width = frame.shape[:2]
         image = preprocess_image(frame, INPUT_SIZE)
@@ -140,11 +143,20 @@ def run_detection_loop(
         current_time = time.time()
         if person_count > 0 and current_time - last_saved_time >= SAVE_INTERVAL:
             timestamp = datetime.now(timezone.utc).isoformat()
-            detection_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+            detection_id = str(uuid.uuid4())
             image_filename = f"{detection_id}.jpg"
             image_path = os.path.join(evidence_dir, image_filename)
 
-            cv2_module.imwrite(image_path, frame)
+            try:
+                if not cv2_module.imwrite(image_path, frame):
+                    raise OSError("JPEG encoder returned failure")
+                content = Path(image_path).read_bytes()
+                if not content.startswith(b"\xff\xd8") or not content.endswith(b"\xff\xd9"):
+                    raise OSError("JPEG file is incomplete")
+            except (OSError, cv2.error):
+                print("[EVIDENCE] JPEG save failed; event was not queued")
+                last_saved_time = current_time
+                continue
             event = build_detection_event(
                 detection_id=detection_id,
                 timestamp=timestamp,
@@ -158,21 +170,6 @@ def run_detection_loop(
                 log.write(json.dumps(event) + "\n")
             outbox.enqueue(event, evidence_path=image_path)
 
-            delivery = deliver_pending(outbox, backend_url)
-            evidence_delivery = deliver_evidence_pending(outbox, backend_url)
-            if delivery.delivered:
-                print(f"[API] Delivered {delivery.delivered} queued detection(s)")
-            if delivery.failed:
-                print(f"[API] {delivery.failed} detection(s) remain queued for retry")
-            if evidence_delivery.delivered:
-                print(f"[API] Delivered {evidence_delivery.delivered} evidence image(s)")
-            if evidence_delivery.failed:
-                print(f"[API] {evidence_delivery.failed} evidence image(s) remain queued for retry")
-            if evidence_delivery.quarantined:
-                print(
-                    f"[API] {evidence_delivery.quarantined} invalid evidence image(s) "
-                    "quarantined; metadata remains delivered"
-                )
             print(f"[DETECTION] {person_count} person(s) -> {image_filename}")
             last_saved_time = current_time
 
@@ -195,12 +192,21 @@ def main():
     input_name = session.get_inputs()[0].name
     print("YOLO model loaded")
 
-    camera = open_capture(cv2, camera_source)
+    delivery_stop = threading.Event()
+    delivery_thread = None
+    if not environment_flag("DISASTER_EXTERNAL_DELIVERY"):
+        delivery_thread = threading.Thread(
+            target=DeliveryWorker(outbox, backend_url).run,
+            args=(delivery_stop,), name="outbox-delivery", daemon=True,
+        )
+        delivery_thread.start()
+
+    camera = RecoveringCapture(cv2, camera_source)
     if not camera.isOpened():
         print("ERROR: Could not open Hawkeye camera")
         return 1
 
-    print("Camera connected!")
+    print("Camera configured; waiting for a decoded frame.")
     print("Detection logging enabled.")
     print("Preview enabled. Press Q to quit." if display_preview else "Headless mode enabled; preview disabled.")
 
@@ -218,6 +224,9 @@ def main():
         telemetry_reporter.start()
 
     def stop_vehicle_services():
+        delivery_stop.set()
+        if delivery_thread is not None:
+            delivery_thread.join(timeout=1)
         if telemetry_reporter is not None:
             telemetry_reporter.stop()
         vehicle_provider.stop()
@@ -235,10 +244,13 @@ def main():
             display_preview=display_preview,
             state_max_age_seconds=state_max_age_seconds,
         )
+    except CaptureUnavailable:
+        return 2
     finally:
         camera.release()
         close_preview(cv2, display_preview)
         stop_vehicle_services()
+        atexit.unregister(stop_vehicle_services)
     return 0
 
 

@@ -30,11 +30,11 @@ export default async function MapPage() {
         </div>
       )}
 
-      <section className="grid grid-cols-2 md:grid-cols-4 gap-3 p-4 bg-panel border border-line rounded font-mono text-xs">
-        <div><div className="text-muted uppercase font-bold">MISSION STATS</div><strong className="text-lg">12.6 KM²</strong><p className="text-muted">Raksha presentation survey area</p></div>
-        <div><div className="text-muted uppercase font-bold">SEARCH PATTERN</div><strong>LAWNMOWER_GRID</strong><p className="text-muted">Venice Flood S&amp;R demo corridor</p></div>
-        <div><div className="text-muted uppercase font-bold">FLEET STATUS</div><strong className="text-green-700">3 ACTIVE</strong><p className="text-muted">RAKSHA-01 / 02 / 03 · presentation</p></div>
-        <div><div className="text-muted uppercase font-bold">TACTICAL OVERLAY</div><strong>LIVE + DEMO</strong><p className="text-muted">Real coordinates remain distinct from examples</p></div>
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-4 bg-panel border border-line rounded font-mono text-xs" aria-label="Map legend and live status">
+        <div><div className="text-muted uppercase font-bold">LIVE DETECTIONS</div><strong className="text-lg">{detections.length}</strong><p className="text-muted">Backend records currently loaded</p></div>
+        <div><div className="text-muted uppercase font-bold">AIRCRAFT FIX</div><strong className={latestTelemetry?.connected ? 'text-green-700' : 'text-orange-700'}>{latestTelemetry?.connected ? 'CONNECTED' : 'WAITING'}</strong><p className="text-muted">Aircraft GPS is never shown as a survivor</p></div>
+        <div><div className="text-muted uppercase font-bold">DEFAULT SECTOR</div><strong>19.0427005, 73.0203303</strong><p className="text-muted">Used when no fresh live coordinate exists</p></div>
+        <div><div className="text-muted uppercase font-bold">GREEN DASHED PATH</div><strong>PRESENTATION ONLY</strong><p className="text-muted">Illustrated hazard-aware rescue corridor</p></div>
       </section>
     </div>
   );

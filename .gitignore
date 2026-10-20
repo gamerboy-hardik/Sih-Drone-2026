@@ -18,6 +18,7 @@ logs/*.sqlite3*
 logs/evidence/*
 logs/launcher/
 logs/launcher-config.json
+logs/launcher-config.json.*
 !logs/.gitkeep
 !logs/evidence/.gitkeep
 

@@ -1,16 +1,27 @@
 import Link from 'next/link';
 import { Camera, Cpu, Crosshair, Eye, Zap } from 'lucide-react';
-import { fetchDetections, fetchMissions, fetchTelemetry, getEvidenceUrl } from '../../lib/api';
+import { fetchDetections, fetchLauncherStatus, fetchMissions, fetchTelemetry, getEvidenceUrl } from '../../lib/api';
 import AutoRefresh from '../../components/AutoRefresh';
 
 export default async function LiveOperationsPage() {
-  const [detections, telemetry, missions] = await Promise.all([
-    fetchDetections(10), fetchTelemetry(1), fetchMissions(),
+  const [detections, telemetry, missions, launcher] = await Promise.all([
+    fetchDetections(10), fetchTelemetry(1), fetchMissions(), fetchLauncherStatus().catch(() => null),
   ]);
   const latest = telemetry?.[0] ?? null;
   const evidence = detections?.find((item) => item.evidence_image) ?? null;
   const imageUrl = evidence?.evidence_image ? getEvidenceUrl(evidence.evidence_image) : null;
   const mission = missions?.find((item) => ['ready', 'uploading', 'uploaded', 'starting', 'active'].includes(item.status));
+  const cameraService = launcher?.services.find((service) => service.name === 'camera');
+  const cameraState = cameraService?.state;
+  const cameraMode = launcher?.config.camera.mode;
+  const configuredCameraUrl = launcher?.config.camera.url ?? null;
+  let cameraPreviewUrl: string | null = null;
+  if (cameraMode === 'laptop_network' && configuredCameraUrl) {
+    const previewUrl = new URL(configuredCameraUrl);
+    previewUrl.pathname = '/shot.jpg';
+    previewUrl.search = `frame=${encodeURIComponent(latest?.timestamp ?? cameraService?.updated_at ?? 'current')}`;
+    cameraPreviewUrl = previewUrl.toString();
+  }
 
   return (
     <div className="p-4 space-y-4 max-w-[1700px] mx-auto text-foreground">
@@ -30,11 +41,13 @@ export default async function LiveOperationsPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <VisionPanel
-          title="PRIMARY RGB OPTICS (EVIDENCE FEED)"
+          title="PRIMARY RGB OPTICS"
           icon={<Eye className="w-4 h-4 text-red-700" />}
+          cameraPreviewUrl={cameraPreviewUrl}
+          cameraRunning={cameraState === 'running'}
           imageUrl={imageUrl}
-          label={evidence ? evidence.person_count + ' PERSON OBJECT(S)' : 'WAITING FOR EVIDENCE'}
-          detail={evidence?.detection_id ?? 'No evidence image available'}
+          label={cameraPreviewUrl ? 'PHONE CAMERA PREVIEW' : evidence ? evidence.person_count + ' PERSON OBJECT(S)' : 'WAITING FOR CAMERA'}
+          detail={cameraPreviewUrl ? 'REFRESHES EVERY 4S · MJPEG RESERVED FOR AI' : evidence?.detection_id ?? 'No camera preview or evidence available'}
         />
         <VisionPanel
           title="THERMAL LWIR FLIR (PRESENTATION VIEW)"
@@ -64,17 +77,21 @@ export default async function LiveOperationsPage() {
   );
 }
 
-function VisionPanel({ title, icon, imageUrl, label, detail, thermal = false }: {
-  title: string; icon: React.ReactNode; imageUrl: string | null; label: string; detail: string; thermal?: boolean;
+function VisionPanel({ title, icon, cameraPreviewUrl, cameraRunning = false, imageUrl, label, detail, thermal = false }: {
+  title: string; icon: React.ReactNode; cameraPreviewUrl?: string | null; cameraRunning?: boolean; imageUrl: string | null; label: string; detail: string; thermal?: boolean;
 }) {
   return (
     <section className="bg-panel border border-line rounded overflow-hidden flex flex-col">
       <div className="p-3 bg-panel border-b border-line flex items-center justify-between font-mono text-xs">
         <div className="flex items-center gap-2">{icon}<span className="font-bold uppercase text-[13px]">{title}</span><span className="text-[11px] px-1.5 py-0.5 rounded bg-hover border border-line-strong text-secondary">{thermal ? 'DEMO' : 'LIVE API'}</span></div>
-        <div className={thermal ? 'text-red-700 font-bold' : 'text-green-700 font-bold'}>{thermal ? 'IRONBOW' : 'EVIDENCE JPEG'}</div>
+        <div className={thermal ? 'text-red-700 font-bold' : cameraRunning ? 'text-green-700 font-bold' : cameraPreviewUrl ? 'text-orange-700 font-bold' : 'text-orange-700 font-bold'}>{thermal ? 'IRONBOW' : cameraRunning ? 'CAMERA + AI LIVE' : cameraPreviewUrl ? 'CAMERA PREVIEW' : 'EVIDENCE FALLBACK'}</div>
       </div>
       <div className="relative aspect-video bg-slate-950 overflow-hidden select-none flex items-center justify-center">
-        {imageUrl ? <div className="absolute inset-0 bg-center bg-cover" style={{ backgroundImage: 'url(' + imageUrl + ')', filter: thermal ? 'grayscale(1) contrast(1.8) sepia(1) saturate(4) hue-rotate(320deg)' : undefined }} /> : <span className="relative z-10 text-slate-300 font-mono text-xs">NO IMAGE SOURCE</span>}
+        {cameraPreviewUrl && !thermal ? (
+          // The snapshot endpoint avoids a second long-lived MJPEG connection competing with inference.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={cameraPreviewUrl} alt="Current Android phone camera preview" className="absolute inset-0 w-full h-full object-contain bg-black" />
+        ) : imageUrl ? <div className="absolute inset-0 bg-center bg-cover" style={{ backgroundImage: 'url(' + imageUrl + ')', filter: thermal ? 'grayscale(1) contrast(1.8) sepia(1) saturate(4) hue-rotate(320deg)' : undefined }} /> : <span className="relative z-10 text-slate-300 font-mono text-xs">NO IMAGE SOURCE</span>}
         <div className="absolute inset-0 pointer-events-none p-4 flex flex-col justify-between font-mono text-green-300 text-xs">
           <div className="w-full h-px bg-red-500/30 absolute top-1/2 left-0" /><div className="h-full w-px bg-red-500/30 absolute top-0 left-1/2" />
           <div className="flex justify-between z-10"><span className="bg-black/70 p-1.5 rounded">REC ● {title.slice(0, 12)}</span><span className="bg-black/70 p-1.5 rounded">{detail}</span></div>

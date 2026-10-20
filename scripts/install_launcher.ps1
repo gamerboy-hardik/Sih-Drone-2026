@@ -75,6 +75,9 @@ $Config.sitl.px4_path = '/home/paltr/PX4-Autopilot'
 $Config.sitl.project_path = '/mnt/c/Users/paltr/OneDrive/Dokumen/New project/Disaster'
 $Config.sitl.telemetry_address = 'udpin://0.0.0.0:14550'
 $Config.sitl.mission_address = 'udpin://0.0.0.0:14540'
+if ($Config.network.mode -eq 'field' -and $PiHost -ne '10.10.10.2') {
+    Write-Warning "The saved launcher profile is Field, so runtime Pi requests will use 10.10.10.2 instead of http://${PiHost}:8765. Select Normal in /launcher for the configured LAN address."
+}
 Write-Utf8NoBom $ConfigPath ($Config | ConvertTo-Json -Depth 10)
 
 Write-Host "One-time launcher installation completed."

@@ -66,12 +66,12 @@ export default function CommandCenter(props: Props) {
   const camera = services.find((service) => service.name === 'camera');
   const evidence = services.find((service) => service.name === 'evidence_pipeline');
   const metrics = [
-    { label: 'ACTIVE DRONES', value: liveVehicle ? '1' : '0', suffix: '/1 ONLINE', icon: Plane, tone: 'green', width: liveVehicle ? '100%' : '0%', href: '/telemetry' },
-    { label: 'SURVIVORS', value: numeric(summary?.people_detected), suffix: numeric(summary?.total_detections) + ' EVENTS', icon: Users, tone: 'green', width: Math.min(100, numeric(summary?.people_detected) * 10) + '%', href: '/detections' },
-    { label: 'AI PERCEPTION', value: ai?.state === 'running' ? 'LIVE' : (ai?.state ?? 'WAIT'), suffix: camera ? 'CAM ' + camera.state : 'NO STATUS', icon: ShieldAlert, tone: ai?.state === 'running' ? 'red' : 'orange', width: ai?.state === 'running' ? '100%' : '35%', href: '/status' },
-    { label: 'GEO DETECTIONS', value: numeric(summary?.detections_with_location), suffix: 'MAPPED', icon: MapPin, tone: 'orange', width: Math.min(100, numeric(summary?.detections_with_location) * 12) + '%', href: '/map' },
-    { label: 'ACTIVE MISSIONS', value: numeric(summary?.active_missions), suffix: activeMission?.environment?.toUpperCase() ?? 'IDLE', icon: Radio, tone: 'blue', width: activeMission ? '70%' : '0%', href: '/missions' },
-    { label: 'SYSTEM ALERTS', value: failedServices.length, suffix: failedServices.length ? 'ACTION' : 'NOMINAL', icon: AlertTriangle, tone: failedServices.length ? 'red' : 'green', width: failedServices.length ? '80%' : '12%', href: '/status' },
+    { label: 'ACTIVE AIRCRAFT', value: liveVehicle ? '1' : '0', suffix: liveVehicle ? 'CONNECTED' : 'WAITING', icon: Plane, tone: 'green', href: '/telemetry' },
+    { label: 'PEOPLE DETECTED', value: numeric(summary?.people_detected), suffix: numeric(summary?.total_detections) + ' EVENTS', icon: Users, tone: 'green', href: '/detections' },
+    { label: 'AI PERCEPTION', value: ai?.state === 'running' ? 'LIVE' : (ai?.state ?? 'WAIT'), suffix: camera ? 'CAM ' + camera.state : 'NO STATUS', icon: ShieldAlert, tone: ai?.state === 'running' ? 'red' : 'orange', href: '/status' },
+    { label: 'GEO DETECTIONS', value: numeric(summary?.detections_with_location), suffix: 'MAPPED', icon: MapPin, tone: 'orange', href: '/map' },
+    { label: 'ACTIVE MISSIONS', value: numeric(summary?.active_missions), suffix: activeMission?.environment?.toUpperCase() ?? 'IDLE', icon: Radio, tone: 'blue', href: '/missions' },
+    { label: 'SYSTEM ALERTS', value: failedServices.length, suffix: failedServices.length ? 'NEEDS ACTION' : 'NOMINAL', icon: AlertTriangle, tone: failedServices.length ? 'red' : 'green', href: '/status' },
   ];
 
   return (
@@ -80,12 +80,10 @@ export default function CommandCenter(props: Props) {
         {metrics.map((metric) => {
           const Icon = metric.icon;
           const color = metric.tone === 'red' ? 'text-red-700' : metric.tone === 'orange' ? 'text-orange-700' : metric.tone === 'blue' ? 'text-blue-700' : 'text-green-700';
-          const bar = metric.tone === 'red' ? 'bg-red-600' : metric.tone === 'orange' ? 'bg-orange-500' : metric.tone === 'blue' ? 'bg-blue-500' : 'bg-green-500';
           return (
-            <Link key={metric.label} href={metric.href} className="bg-panel border border-line hover:border-line-strong p-4 rounded-md transition-colors group">
+            <Link key={metric.label} href={metric.href} className="bg-panel border border-line hover:border-line-strong hover:shadow-md p-4 rounded-md transition-all group">
               <div className="flex items-center justify-between gap-2 text-muted text-xs uppercase font-bold tracking-wide mb-1"><span>{metric.label}</span><Icon className={'w-3.5 h-3.5 ' + color} /></div>
               <div className="flex items-baseline gap-1.5"><span className={'text-2xl font-bold font-mono ' + color}>{metric.value}</span><span className="text-[11px] text-muted font-mono font-bold">{metric.suffix}</span></div>
-              <div className="w-full h-1 bg-hover mt-2 rounded overflow-hidden"><div className={'h-full ' + bar} style={{ width: metric.width }} /></div>
             </Link>
           );
         })}
@@ -94,7 +92,7 @@ export default function CommandCenter(props: Props) {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <section className="xl:col-span-8 min-w-0 bg-panel border border-line rounded overflow-hidden flex flex-col min-h-[560px]">
           <div className="p-3 bg-panel border-b border-line flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-green-500" /><h2 className="text-xs font-bold font-mono uppercase tracking-wider">Live disaster tactical map — operational data</h2></div>
+            <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-green-500" /><h2 className="text-xs font-bold font-mono uppercase tracking-wider">Live disaster tactical map — Raksha field sector</h2></div>
             <Link href="/map" className="text-secondary hover:text-foreground flex items-center gap-1 text-xs font-mono font-bold uppercase">Expand map view <ArrowRight className="w-3 h-3" /></Link>
           </div>
           <div className="flex-1 relative"><MapClientWrapper detections={detections} latestTelemetry={telemetry} mission={activeMission} /></div>
@@ -113,10 +111,6 @@ export default function CommandCenter(props: Props) {
                   <p className="text-[13px] font-medium text-foreground leading-snug">{service.message}</p>
                 </div>
               )) : <div className="p-3 rounded-r bg-inset border-l-2 border-green-600 text-[13px] text-secondary">No failed or degraded launcher services.</div>}
-              <div className="p-2.5 rounded-r text-xs bg-inset border-l-2 border-orange-500">
-                <div className="flex justify-between gap-2 mb-1"><span className="text-[11px] px-1.5 rounded font-bold uppercase bg-orange-50 text-orange-700 border border-orange-200">Presentation scenario</span><span className="text-muted">RAKSHA DEMO</span></div>
-                <p className="text-[13px] font-medium text-foreground">Flood-sector triage and emergency broadcast remain available as presentation context.</p>
-              </div>
             </div>
           </section>
 
@@ -143,17 +137,22 @@ export default function CommandCenter(props: Props) {
           <div className="flex items-center gap-2 text-xs font-bold font-mono text-secondary uppercase tracking-wider"><Radio className="w-3.5 h-3.5 text-green-700" /><span>Real-time drone fleet telemetry (Disaster MAVLink)</span></div>
           <Link href="/telemetry" className="text-xs font-mono text-secondary hover:text-foreground font-bold flex items-center gap-1 uppercase">Manage fleet <ArrowRight className="w-3 h-3" /></Link>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           <FleetCard id={vehicle?.vehicle_source === 'px4_sitl' ? 'PX4-SITL' : vehicle?.vehicle_source === 'px4_hardware' ? 'PIXHAWK' : 'AIRCRAFT-01'} status={liveVehicle ? 'ACTIVE' : 'WAITING'} name="Disaster runtime aircraft" altitude={vehicle?.relative_altitude_m} speed={vehicle?.velocity_mps} heading={vehicle?.heading_deg} detail={vehicle?.gps_fix ?? 'GPS unavailable'} live />
-          <FleetCard id="RAKSHA-02" status="PRESENTATION" name="Flood corridor scout" altitude={82} speed={7.4} heading={214} detail="Demo profile · not connected" />
-          <FleetCard id="RAKSHA-03" status="PRESENTATION" name="Thermal rescue relay" altitude={64} speed={4.8} heading={118} detail="Demo profile · not connected" />
+          <article className="bg-panel border border-line rounded p-3.5">
+            <div className="flex items-center justify-between pb-2 border-b border-line mb-2.5"><div><strong className="font-mono text-sm">SERVICE READINESS</strong><div className="text-xs text-muted font-mono">Launcher-reported runtime state</div></div><span className={'text-[10px] px-1.5 py-1 rounded font-mono font-bold border ' + (failedServices.length ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200')}>{failedServices.length ? `${failedServices.length} ALERTS` : 'NOMINAL'}</span></div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {services.slice(0, 6).map((service) => <div key={service.name} className="bg-inset p-2 rounded border border-line min-w-0"><div className="truncate text-[10px] text-muted font-mono uppercase">{service.name.replaceAll('_', ' ')}</div><strong className={'text-xs font-mono uppercase ' + (service.state === 'running' ? 'text-green-700' : service.state === 'failed' ? 'text-red-700' : 'text-orange-700')}>{service.state}</strong></div>)}
+              {!services.length && <div className="col-span-full text-xs text-muted p-2">Launcher status has not been received.</div>}
+            </div>
+          </article>
         </div>
       </section>
 
       <div className="text-[11px] text-muted font-mono flex flex-wrap justify-between gap-3 border-t border-line pt-3">
         <span>EVIDENCE PIPELINE: <strong className={evidence?.state === 'running' ? 'text-green-700' : 'text-orange-700'}>{evidence?.state?.toUpperCase() ?? 'UNKNOWN'}</strong></span>
         <span>DATABASE: <strong>{health?.database?.toUpperCase() ?? 'UNKNOWN'}</strong></span>
-        <a href="https://godlike.web.app" target="_blank" rel="noopener noreferrer" className="font-bold text-red-700">VIDEO SEARCH ↗</a>
+        <span>VEHICLE CONTROL: <strong className="text-green-700">EXPLICIT SAFETY ACTIONS ONLY</strong></span>
       </div>
     </div>
   );

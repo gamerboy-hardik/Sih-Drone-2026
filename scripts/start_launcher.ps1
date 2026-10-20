@@ -5,7 +5,9 @@ $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $LogDirectory = Join-Path $ProjectRoot 'logs\launcher'
 $SecretPath = Join-Path $ProjectRoot 'config\launcher-secrets.env'
 if (-not (Test-Path -LiteralPath $SecretPath)) {
-    throw "Launcher credential is not installed. Run .\scripts\install_launcher.ps1 -PiHost <raspberry-pi-ip> once."
+    Write-Warning "Pi credential is not installed. Laptop presentation mode remains available; Pi-controlled profiles will be disabled."
+} else {
+    Write-Host "Launcher credential file found; the backend will load it server-side (token value is never printed)."
 }
 New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
 

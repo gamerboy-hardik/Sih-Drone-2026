@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -11,12 +13,15 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from typing import Callable
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 CAMERA_MODES = {"v4l2", "android_usb", "network", "none"}
 VEHICLE_MODES = {"px4_sitl", "px4_hardware"}
 MAVSDK_ADDRESS = re.compile(r"^(?:udpin|udpout|serial)://[A-Za-z0-9._:/?=&-]+$")
+MAX_CAMERA_PROBE_BYTES = 10 * 1024 * 1024
 
 
 def validate_start_request(value: object) -> dict:
@@ -63,7 +68,7 @@ def build_process_specs(config: dict, project_root: Path, python: str = sys.exec
     specs: list[ProcessSpec] = []
     if camera["mode"] != "none":
         source = camera["device"] if camera["mode"] == "v4l2" else camera["url"]
-        env = {**common, "CAMERA_DEVICE": source, "DISASTER_HEADLESS": "1"}
+        env = {**common, "CAMERA_DEVICE": source, "DISASTER_HEADLESS": "1", "DISASTER_EXTERNAL_DELIVERY": "1"}
         if vehicle["mode"] == "px4_hardware":
             env.update({
                 "VEHICLE_PROVIDER": "mavsdk",
@@ -80,6 +85,10 @@ def build_process_specs(config: dict, project_root: Path, python: str = sys.exec
             "VEHICLE_SOURCE": "px4_hardware",
             "MAVSDK_SYSTEM_ADDRESS": vehicle["system_address"],
         }))
+    if camera["mode"] != "none":
+        specs.append(ProcessSpec("evidence_pipeline", (
+            python, str(project_root / "scripts" / "deliver_outbox.py"), "--watch"
+        ), common))
     return specs
 
 
@@ -98,6 +107,7 @@ class PiServiceManager:
         self.processes: dict[str, subprocess.Popen] = {}
         self.log_handles: dict[str, object] = {}
         self.log_paths: dict[str, Path] = {}
+        self.log_offsets: dict[str, int] = {}
         self.services = self._initial_services()
         self.lock = threading.Lock()
 
@@ -154,7 +164,36 @@ class PiServiceManager:
         # A full, validated profile is required for starts; never infer or execute shell text here.
         return self.status()
 
+    def reconcile(self) -> dict:
+        """Return live state after an authenticated control-plane restart.
+
+        The Pi agent is the owner of processes it launched, so its in-memory process
+        registry remains authoritative. This fixed action intentionally accepts no
+        command text and never starts, adopts, or kills an arbitrary process.
+        """
+        with self.lock:
+            return self.status()
+
     def status(self) -> dict:
+        detector = self.processes.get("ai_detector")
+        path = self.log_paths.get("ai_detector")
+        if detector is not None and path is not None:
+            try:
+                with path.open("rb") as log:
+                    log.seek(0, 2)
+                    end = log.tell()
+                    log.seek(max(self.log_offsets.get("ai_detector", 0), end - 8192))
+                    lines = log.read(8192).decode("utf-8", errors="replace").splitlines()
+                states = {"source_unavailable", "temporary_frame_failure", "recovering",
+                          "running", "permanently_failed"}
+                for line in reversed(lines):
+                    if line.startswith("[CAMERA] ") and line[9:] in states:
+                        self._set("camera", line[9:], "Detector capture state")
+                        break
+            except OSError:
+                pass
+            if detector.poll() is not None:
+                self._set("camera", "permanently_failed", "Detector exited; inspect detector log")
         for name, process in self.processes.items():
             if process.poll() is not None and self.services[name]["state"] == "running":
                 log_path = self.log_paths.get(name, self.root / "logs" / "launcher" / f"pi-{name}.log")
@@ -162,9 +201,33 @@ class PiServiceManager:
         evidence = self._evidence_counts()
         if evidence and self.services["evidence_pipeline"]["state"] == "running":
             self.services["evidence_pipeline"]["message"] = (
-                f"Durable outbox: {evidence['pending']} pending evidence, {evidence['quarantined']} quarantined"
+                f"Durable outbox: {evidence['metadata_pending']} pending metadata, {evidence['pending']} pending evidence, {evidence['quarantined']} quarantined"
             )
-        return {"services": dict(self.services), "evidence": evidence}
+        return {"services": dict(self.services), "evidence": evidence, "delivery": self._delivery_health()}
+
+    def _delivery_health(self) -> dict:
+        health = {"state": "unknown", "heartbeat": None, "stale": True}
+        process = self.processes.get("evidence_pipeline")
+        path = self.log_paths.get("evidence_pipeline")
+        if process is None or path is None:
+            return health
+        try:
+            with path.open("rb") as log:
+                log.seek(0, 2)
+                end = log.tell()
+                log.seek(max(self.log_offsets.get("evidence_pipeline", 0), end - 4096))
+                lines = log.read(4096).decode("utf-8", errors="replace").splitlines()
+            for line in reversed(lines):
+                if line.startswith("[DELIVERY] "):
+                    state, stamp = line[11:].split(" heartbeat=", 1)
+                    if state not in {"offline", "online", "idle"}:
+                        continue
+                    age = (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds()
+                    return {"state": state, "heartbeat": stamp,
+                            "stale": age < 0 or age > 60 or process.poll() is not None}
+        except (OSError, ValueError, TypeError):
+            pass
+        return health
 
     def _prepare_camera(self, camera: dict) -> None:
         mode = camera["mode"]
@@ -175,7 +238,7 @@ class PiServiceManager:
             if not Path(camera["device"]).exists():
                 self._set("camera", "failed", f"Camera device does not exist: {camera['device']}")
                 raise RuntimeError(self.services["camera"]["message"])
-            self._set("camera", "running", f"V4L2 camera available at {camera['device']}")
+            self._set("camera", "source_unavailable", "V4L2 device exists; awaiting decoded frame")
             return
         if mode == "android_usb":
             result = self.run(["adb", "devices"], capture_output=True, text=True, timeout=10, check=True)
@@ -183,9 +246,8 @@ class PiServiceManager:
             if not authorized:
                 raise RuntimeError("No authorized Android USB device reported by adb")
             self.run(["adb", "forward", "tcp:8080", "tcp:8080"], capture_output=True, text=True, timeout=10, check=True)
-        self.probe(camera["url"])
         label = "ADB-forwarded Android USB camera" if mode == "android_usb" else "Network camera"
-        self._set("camera", "running", f"{label} responded at {camera['url']}")
+        self._set("camera", "source_unavailable", f"{label} configured; awaiting decoded frame")
 
     def _start_spec(self, spec: ProcessSpec) -> None:
         existing = self.processes.get(spec.name)
@@ -197,6 +259,7 @@ class PiServiceManager:
         log_dir = self.root / "logs" / "launcher"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"pi-{spec.name}.log"
+        self.log_offsets[spec.name] = log_path.stat().st_size if log_path.exists() else 0
         handle = log_path.open("a", encoding="utf-8")
         environment = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONFAULTHANDLER": "1", **spec.env}
         process = self.popen(
@@ -213,19 +276,57 @@ class PiServiceManager:
         if not database.exists():
             return None
         try:
-            with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-                rows = connection.execute("SELECT evidence_status, COUNT(*) FROM outbox GROUP BY evidence_status").fetchall()
+            with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=0.1)) as connection:
+                rows = connection.execute("SELECT evidence_status, COUNT(*) FROM outbox WHERE evidence_path IS NOT NULL GROUP BY evidence_status").fetchall()
+                has_telemetry = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='telemetry_outbox'"
+                ).fetchone()
+                telemetry_pending = connection.execute(
+                    "SELECT COUNT(*) FROM telemetry_outbox WHERE delivered_at IS NULL"
+                ).fetchone()[0] if has_telemetry else 0
+                metadata_pending = connection.execute("SELECT COUNT(*) FROM outbox WHERE delivered_at IS NULL").fetchone()[0]
+                last_delivery = connection.execute(
+                    "SELECT MAX(delivered_at) FROM outbox WHERE delivered_at IS NOT NULL"
+                ).fetchone()[0]
             values = dict(rows)
-            return {"pending": values.get("pending", 0), "delivered": values.get("delivered", 0), "quarantined": values.get("quarantined", 0)}
+            return {
+                "metadata_pending": metadata_pending,
+                "telemetry_pending": telemetry_pending,
+                "pending": values.get("pending", 0),
+                "delivered": values.get("delivered", 0),
+                "quarantined": values.get("quarantined", 0),
+                "last_successful_detection_delivery": last_delivery,
+            }
         except sqlite3.Error:
             return None
 
     @staticmethod
     def _probe_url(url: str) -> None:
-        request = Request(url, headers={"Range": "bytes=0-1", "User-Agent": "disaster-drone-pi-agent"})
-        with urlopen(request, timeout=5) as response:
-            if response.status >= 400:
-                raise RuntimeError(f"camera returned HTTP {response.status}")
+        parsed = urlsplit(url)
+        path = parsed.path.lower()
+        snapshot = path.endswith(("/shot.jpg", "/photo.jpg"))
+        streaming = path.endswith(("/video", "/videofeed"))
+        probe_url = urlunsplit((parsed.scheme, parsed.netloc, "/", "", "")) if streaming else url
+        attempts = 15 if snapshot else 1
+        for attempt in range(attempts):
+            try:
+                request = Request(probe_url)
+                with urlopen(request, timeout=5) as response:
+                    if response.status >= 400:
+                        raise RuntimeError(f"camera returned HTTP {response.status}")
+                    if snapshot:
+                        data = response.read(MAX_CAMERA_PROBE_BYTES + 1)
+                        if len(data) > MAX_CAMERA_PROBE_BYTES:
+                            raise RuntimeError("camera snapshot exceeds the size limit")
+                        if len(data) < 4 or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+                            raise RuntimeError("camera returned an invalid JPEG snapshot")
+                    elif not response.read(1):
+                        raise RuntimeError("camera returned an empty response")
+                return
+            except (OSError, RuntimeError):
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(1)
 
     def _set(self, name: str, state: str, message: str) -> None:
         self.services[name] = {"state": state, "message": message}

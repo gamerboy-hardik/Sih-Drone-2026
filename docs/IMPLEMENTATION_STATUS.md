@@ -75,12 +75,35 @@ No present file is evidence of a successful test on the freshly reflashed Pi.
 - Dashboard ESLint: **0 errors, 1 pre-existing `<img>` warning**. Next.js production build/typecheck: **passed**, all 12 routes generated. Node, PowerShell, and installer shell syntax checks plus `git diff --check` passed.
 - User runtime validation confirmed fresh launcher-owned PX4, telemetry, and mission-worker processes, the configured LAN backend URL, MAVSDK telemetry on `14550`, connected real SITL telemetry at the backend, and correct Pi/WSL health ownership. No physical vehicle, motors, or flight action was exercised.
 
+## Launcher restart reconciliation — 2026-10-03
+
+- Backend startup and every launcher status refresh now rediscover Pi, camera, detector, evidence-outbox, WSL PX4, telemetry-worker, mission-worker, vehicle, database, and dashboard liveness instead of trusting old in-memory cards.
+- Pi reconciliation remains an authenticated fixed operation. WSL adoption requires a unique configured command signature plus exact working directory. Ownership is explicit (`owned`, `reconciled`, or `external`), and Stop System ignores unrelated external processes.
+- Automated verification: backend/API/launcher suite **49 passed**; Python suite **66 passed, 2 skipped**; `git diff --check` passed. Hardware/distributed restart behavior still requires the documented manual Windows/WSL/Pi validation; it is not claimed as runtime-verified here.
+
 ## Headless Pi detector — 2026-10-03
 
 - The detector GUI path is now explicitly controlled by `DISASTER_HEADLESS`/`DISASTER_PREVIEW`. Headless execution completely skips `cv2.imshow`, `cv2.waitKey`, and `cv2.destroyAllWindows`; inference, bounding-box annotation, evidence encoding, durable outbox insertion, and delivery are unchanged.
 - The authenticated Pi agent sets `DISASTER_HEADLESS=1` for every detector process, preventing Qt/XCB initialization under `disaster-pi-agent.service`. Manual preview remains available explicitly with `DISASTER_PREVIEW=1`.
 - Full Python suite with live PostgreSQL/PostGIS: **62 passed, 0 failed, 0 skipped**. Tests cover headless GUI exclusion, inference/evidence orchestration, explicit interactive preview, and the Pi-agent environment contract.
 - This headless correction is automated-test verified on Windows. Synchronizing the two Pi runtime files and repeating a real Pi detector start remains required; no OpenCV, ONNX Runtime, NumPy, model, or ML dependency was changed.
+
+## Offline field network profile — 2026-10-04
+
+- Added isolated `normal` and `field` launcher profiles. Field runtime resolution fixes the Windows ground station at `10.10.10.1`, the authenticated Pi agent at `10.10.10.2:8765`, and Pi/SITL detection delivery at `10.10.10.1:3000/api/detections` without overwriting saved Normal endpoints.
+- Field mode keeps MAVSDK telemetry/mission endpoints at `14550`/`14540`, keeps physical Pixhawk monitor-only, preserves the headless detector and evidence quarantine, and disables live video so it cannot compete with higher-priority metadata/evidence delivery.
+- Detection and evidence HTTP delivery now runs in a non-blocking background worker. It drains detection metadata before small evidence batches, retains existing exponential backoff and idempotent identifiers, continues inference while the link is down, and resumes queue draining automatically after recovery.
+- Launcher/Pi status now reports network mode/state, ground/Pi/backend reachability, approximate latency, last acknowledged detection delivery, pending metadata/evidence, quarantined evidence, and store-and-forward/video state. The `/launcher` UI presents responsive `FIELD NETWORK`, `ONLINE`/`DEGRADED`/`OFFLINE`, and `STORE-AND-FORWARD ACTIVE` indicators.
+- Automated verification: backend/API/launcher suite **52 passed, 0 failed**; Python suite **69 passed, 0 failed, 2 skipped** (the two live PostgreSQL pipeline tests require `TEST_DATABASE_URL` and `psycopg`); dashboard ESLint **passed**; production build/typecheck **passed**; Python/Node syntax checks and `git diff --check` **passed**.
+- Docker Desktop was not able to expose the local Compose database port in this run, so the live PostgreSQL/PostGIS suites and real private-link cable-disconnect/reconnect exercise remain explicitly unverified. No Pi, camera, PX4, Pixhawk, GPS, motors, or flight operation was started or tested.
+
+## Pi launcher authentication diagnostics — 2026-10-07
+
+- Confirmed the Windows credential is loaded from ignored `config/launcher-secrets.env` before orchestrator construction and successfully authenticates against the live Pi `GET /v1/health` endpoint without printing the credential.
+- The observed timeout was not an authentication failure: the saved launcher profile was `field`, which intentionally redirected reconciliation to `10.10.10.2`, while the reachable Pi was on the Normal network address. The ignored local launcher config was corrected to Normal mode using the current LAN endpoints.
+- Pi request failures now distinguish missing credential, HTTP 401/403, TCP refusal, unreachable host/network/DNS, HTTP timeout, rejected requests, and Pi HTTP 5xx failures. Startup logs report credential presence/source and effective network/Pi target without logging secret material.
+- Endpoint contract tests cover authenticated health, start, reconcile, stop, and restart-failed routes; unexpected Pi handler failures now return a sanitized HTTP 500 response.
+- Verification: backend/API/launcher suite **60 passed, 0 failed**; Python suite **72 passed, 0 failed, 2 live-database skips**; strict Python `ResourceWarning` checks, PowerShell parsing, Node syntax checks, and `git diff --check` passed. Dashboard source was not changed for this correction, so its lint/build was not rerun.
 
 ## PX4 SITL software-layer verification — 2026-09-28
 

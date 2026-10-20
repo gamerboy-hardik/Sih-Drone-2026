@@ -1,9 +1,13 @@
 const CAMERA_MODES = new Set(["v4l2", "android_usb", "network", "none"]);
 const VEHICLE_MODES = new Set(["px4_sitl", "px4_hardware"]);
+const NETWORK_MODES = new Set(["normal", "field"]);
 const SITL_TELEMETRY_ADDRESS = "udpin://0.0.0.0:14550";
 const SITL_MISSION_ADDRESS = "udpin://0.0.0.0:14540";
 
 const DEFAULT_CONFIG = Object.freeze({
+  network: {
+    mode: "normal",
+  },
   camera: {
     mode: "none",
     device: "/dev/video0",
@@ -49,11 +53,18 @@ function validMavsdkAddress(value) {
 }
 
 function migratePersistedLauncherConfig(value) {
-  if (!object(value) || !object(value.sitl)) return value;
+  if (!object(value)) return value;
+  const defaults = cloneDefaults();
   return {
+    ...defaults,
     ...value,
+    network: { ...defaults.network, ...(object(value.network) ? value.network : {}) },
+    camera: { ...defaults.camera, ...(object(value.camera) ? value.camera : {}) },
+    vehicle: { ...defaults.vehicle, ...(object(value.vehicle) ? value.vehicle : {}) },
+    pi: { ...defaults.pi, ...(object(value.pi) ? value.pi : {}) },
     sitl: {
-      ...value.sitl,
+      ...defaults.sitl,
+      ...(object(value.sitl) ? value.sitl : {}),
       telemetry_address: SITL_TELEMETRY_ADDRESS,
       mission_address: SITL_MISSION_ADDRESS,
     },
@@ -63,10 +74,12 @@ function migratePersistedLauncherConfig(value) {
 function validateLauncherConfig(value) {
   const errors = [];
   if (!object(value)) return { success: false, errors: ["configuration must be an object"] };
+  const network = value.network;
   const camera = value.camera;
   const vehicle = value.vehicle;
   const pi = value.pi;
   const sitl = value.sitl;
+  if (!object(network) || !NETWORK_MODES.has(network.mode)) errors.push("network.mode is unsupported");
   if (!object(camera) || !CAMERA_MODES.has(camera.mode)) errors.push("camera.mode is unsupported");
   if (!text(camera?.device, 100)) errors.push("camera.device is required");
   if (!text(camera?.url, 1000)) errors.push("camera.url is required");
@@ -93,6 +106,7 @@ function validateLauncherConfig(value) {
   return {
     success: true,
     data: {
+      network: { mode: network.mode },
       camera: { mode: camera.mode, device: camera.device.trim(), url: camera.url.trim() },
       vehicle: { mode: vehicle.mode, system_address: vehicle.system_address.trim() },
       pi: { base_url: pi.base_url.replace(/\/$/, ""), backend_url: pi.backend_url.replace(/\/$/, "") },
@@ -107,6 +121,6 @@ function validateLauncherConfig(value) {
 }
 
 module.exports = {
-  CAMERA_MODES, VEHICLE_MODES, SITL_TELEMETRY_ADDRESS, SITL_MISSION_ADDRESS,
+  CAMERA_MODES, VEHICLE_MODES, NETWORK_MODES, SITL_TELEMETRY_ADDRESS, SITL_MISSION_ADDRESS,
   cloneDefaults, migratePersistedLauncherConfig, validateLauncherConfig, validMavsdkAddress,
 };

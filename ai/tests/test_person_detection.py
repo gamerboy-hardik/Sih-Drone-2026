@@ -52,6 +52,7 @@ class FakeCv2:
 
     def imwrite(self, path, _frame):
         self.writes.append(path)
+        Path(path).write_bytes(b"\xff\xd8fixture\xff\xd9")
         return True
 
     def imshow(self, title, frame):
@@ -95,7 +96,6 @@ class PersonDetectionRuntimeTests(unittest.TestCase):
         cv2 = NoGuiCv2()
         outbox = FakeOutbox()
         event = {"detection_id": "synthetic", "objects": [DETECTION]}
-        summary = SimpleNamespace(delivered=0, failed=0, quarantined=0)
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -105,22 +105,21 @@ class PersonDetectionRuntimeTests(unittest.TestCase):
                 patch.object(person_detection, "preprocess_image", return_value="tensor") as preprocess,
                 patch.object(person_detection, "postprocess_person_detections", return_value=[DETECTION]) as postprocess,
                 patch.object(person_detection, "build_detection_event", return_value=event),
-                patch.object(person_detection, "deliver_pending", return_value=summary),
-                patch.object(person_detection, "deliver_evidence_pending", return_value=summary),
             ):
-                person_detection.run_detection_loop(
-                    camera,
-                    session,
-                    "images",
-                    outbox,
-                    SimpleNamespace(snapshot=lambda: {"connected": False}),
-                    "http://backend/api/detections",
-                    "http://camera/video",
-                    cv2_module=cv2,
-                    display_preview=False,
-                    log_file=str(log_file),
-                    evidence_dir=str(evidence_dir),
-                )
+                with self.assertRaises(person_detection.CaptureUnavailable):
+                    person_detection.run_detection_loop(
+                        camera,
+                        session,
+                        "images",
+                        outbox,
+                        SimpleNamespace(snapshot=lambda: {"connected": False}),
+                        "http://backend/api/detections",
+                        "http://camera/video",
+                        cv2_module=cv2,
+                        display_preview=False,
+                        log_file=str(log_file),
+                        evidence_dir=str(evidence_dir),
+                    )
 
             preprocess.assert_called_once()
             postprocess.assert_called_once_with(

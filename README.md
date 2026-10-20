@@ -2,6 +2,8 @@
 
 Software for an offline-first disaster-response drone companion computer. The Raspberry Pi performs perception, evidence capture, telemetry processing, and high-level mission decisions. A Pixhawk/PX4-class flight controller remains responsible for stabilization, motor control, and flight-critical failsafes.
 
+For the complete deployment, hardware-connection, startup, validation, troubleshooting, and remaining-work handoff, see [docs/FULL_SYSTEM_HANDOFF.md](docs/FULL_SYSTEM_HANDOFF.md).
+
 ## Current state
 
 The project now has tested Hawkeye/YOLO event contracts, durable detection/evidence/telemetry delivery, PostgreSQL/PostGIS persistence, a live operations dashboard, and a **SITL-only** waypoint mission control path. Camera and real-aircraft behavior retain their separately documented hardware-validation status.

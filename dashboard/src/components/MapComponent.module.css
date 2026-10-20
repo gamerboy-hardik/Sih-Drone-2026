@@ -1,5 +1,10 @@
 .mapShell { position: relative; min-height: 600px; background: #151820; }
 .map { height: 600px; width: 100%; z-index: 1; }
+.mapLoader { position: absolute; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; gap: 13px; color: #25364a; background: rgba(245,247,250,.88); backdrop-filter: blur(5px); pointer-events: none; animation: mapLoaderIn .2s ease-out; }
+.mapLoader > div { display: grid; gap: 3px; }.mapLoader strong { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; }.mapLoader small { color: #68778a; font: .63rem var(--font-mono); }
+.mapLoaderDrone { width: 38px; height: 38px; display: grid; place-items: center; color: #fff; background: #25364a; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #aeb9c6, 0 0 0 9px rgba(37,99,235,.08); animation: mapDrone 1.6s ease-in-out infinite; }
+@keyframes mapLoaderIn { from { opacity: 0; } }
+@keyframes mapDrone { 50% { transform: translateY(-5px) rotate(45deg); box-shadow: 0 0 0 1px #aeb9c6, 0 0 0 16px rgba(37,99,235,0); } }
 .aircraftReadout { position: absolute; top: 14px; right: 14px; z-index: 1000; min-width: 244px; display: flex; flex-direction: column; gap: 5px; padding: 12px 14px; color: #e2e8f0; background: rgba(17, 20, 27, .92); border: 1px solid #475569; border-radius: 8px; box-shadow: 0 12px 30px rgba(0, 0, 0, .32); backdrop-filter: blur(10px); pointer-events: none; }
 .simReadout { border-color: #b45309; background: linear-gradient(135deg, rgba(69, 26, 3, .94), rgba(17, 20, 27, .94)); }
 .readoutEyebrow { color: #94a3b8; font-size: .62rem; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
@@ -24,4 +29,20 @@
 .missionReadout small { color: #a5f3fc; font: 600 .62rem ui-monospace, monospace; text-transform: uppercase; }
 .missionWaypoint { display: grid; place-items: center; border-radius: 3px; color: #083344; background: #67e8f9; border: 2px solid #ecfeff; box-shadow: 0 0 0 4px rgba(34,211,238,.24), 0 5px 14px rgba(0,0,0,.4); font: 900 11px ui-monospace, monospace; }
 .missionLabel { width: fit-content; padding: 4px 6px; color: #155e75; background: #cffafe; border: 1px solid #22d3ee; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: .03em; }
-@media (max-width: 640px) { .aircraftReadout { top: 10px; right: 10px; left: 54px; min-width: 0; } }
+.demoReadout { position: absolute; left: 14px; bottom: 28px; z-index: 1000; display: grid; gap: 3px; max-width: min(360px, calc(100% - 28px)); padding: 10px 12px; color: #dcfce7; background: rgba(5, 46, 22, .92); border: 1px solid #16a34a; border-radius: 6px; box-shadow: 0 12px 30px rgba(0,0,0,.3); pointer-events: none; backdrop-filter: blur(10px); }
+.demoReadout span { color: #86efac; font: 800 .58rem ui-monospace, monospace; letter-spacing: .1em; }
+.demoReadout strong { font-size: .76rem; }
+.demoReadout small { color: #bbf7d0; font: 600 .62rem ui-monospace, monospace; text-transform: uppercase; }
+.demoHqMarker { display: flex; flex-direction: column; align-items: center; justify-content: center; color: white; background: #1d4ed8; border: 3px solid white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.42); font: 800 10px ui-monospace, monospace; }
+.demoHqMarker span { font-size: 22px; line-height: 18px; }
+.demoHazardMarker, .demoSurvivorMarker, .demoCriticalMarker { position: relative; display: grid; place-items: center; width: 28px !important; height: 28px !important; border: 2px solid; border-radius: 999px; box-shadow: 0 5px 14px rgba(0,0,0,.38); font-size: 13px; }
+.demoHazardMarker { color: #92400e; background: rgba(255,247,237,.96); border-color: #f97316; }
+.demoSurvivorMarker { color: #166534; background: rgba(240,253,244,.96); border-color: #22c55e; }
+.demoCriticalMarker { color: #9f1239; background: rgba(255,241,242,.97); border-color: #f43f5e; box-shadow: 0 0 0 5px rgba(244,63,94,.2), 0 5px 14px rgba(0,0,0,.38); }
+.demoHazardMarker strong, .demoSurvivorMarker strong, .demoCriticalMarker strong { position: absolute; top: 30px; left: 50%; width: max-content; transform: translateX(-50%); padding: 2px 5px; color: #e2e8f0; background: rgba(15,23,42,.94); border: 1px solid #475569; border-radius: 3px; font: 800 9px ui-monospace, monospace; white-space: nowrap; }
+.demoLabel { width: fit-content; padding: 4px 6px; color: #166534; background: #dcfce7; border: 1px solid #22c55e; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: .03em; }
+@media (max-width: 640px) {
+  .aircraftReadout { top: 10px; right: 10px; left: 54px; min-width: 0; }
+  .demoReadout { right: 10px; bottom: 24px; left: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .mapLoaderDrone { animation: none; } }
