@@ -21,7 +21,7 @@ const FIELD_BACKEND_URL = "http://10.10.10.1:3000/api/detections";
 
 function initialServices() {
   return Object.fromEntries(SERVICE_NAMES.map((name) => [name, {
-    name, state: name === "backend" ? "running" : "stopped", message: name === "backend" ? "Launcher API is serving" : "Not started",
+    name, state: name === "backend" ? "running" : "stopped", message: name === "backend" ? "Launcher API is serving" : "Not started by this launcher",
     updated_at: new Date().toISOString(), owned: false,
   }]));
 }
@@ -36,6 +36,7 @@ class LauncherOrchestrator {
     controlToken = process.env.LAUNCHER_CONTROL_TOKEN ?? "",
     repositoryHealth = async () => true,
     latestTelemetry = async () => null,
+    latestDetection = async () => null,
     sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     startupGraceMs = 750,
     dashboardProbeTimeoutMs = 5000,
@@ -49,6 +50,7 @@ class LauncherOrchestrator {
     this.controlToken = controlToken;
     this.repositoryHealth = repositoryHealth;
     this.latestTelemetry = latestTelemetry;
+    this.latestDetection = latestDetection;
     this.sleep = sleep;
     this.startupGraceMs = startupGraceMs;
     this.dashboardProbeTimeoutMs = dashboardProbeTimeoutMs;
@@ -137,7 +139,57 @@ class LauncherOrchestrator {
   async status() {
     await this._refreshControlPlaneHealth();
     if (this.systemState !== "stopped") await this._refreshRuntimeHealth();
+    else await this._refreshExternalRuntimeObservations();
     return this.snapshot();
+  }
+
+  async _refreshExternalRuntimeObservations() {
+    const [detectionResult, telemetryResult] = await Promise.allSettled([
+      this.latestDetection(),
+      this.latestTelemetry(),
+    ]);
+    const detection = detectionResult.status === "fulfilled" ? detectionResult.value : null;
+    const telemetry = telemetryResult.status === "fulfilled" ? telemetryResult.value : null;
+    const now = Date.now();
+
+    const eventTime = Date.parse(detection?.created_at ?? detection?.timestamp ?? "");
+    const eventAgeMs = Number.isFinite(eventTime) ? Math.max(0, now - eventTime) : Number.POSITIVE_INFINITY;
+    const eventAgeMinutes = Number.isFinite(eventAgeMs) ? Math.round(eventAgeMs / 60_000) : null;
+    const eventState = eventAgeMs <= 2 * 60_000 ? "running" : eventAgeMs <= 10 * 60_000 ? "degraded" : "waiting";
+    const eventMessage = Number.isFinite(eventAgeMs)
+      ? `Pi event last received ${eventAgeMinutes} min ago; Pi process health requires its agent token`
+      : "No Pi event available; process health requires the Pi agent token";
+
+    for (const name of ["raspberry_pi", "camera", "ai_detector"]) {
+      this.setService(name, eventState, eventMessage, false);
+    }
+
+    let evidenceExists = false;
+    if (typeof detection?.evidence_image === "string" && detection.evidence_image.trim()) {
+      const evidencePath = path.join(this.rootDir, "logs", "evidence", path.basename(detection.evidence_image));
+      try { await fs.access(evidencePath); evidenceExists = true; } catch {}
+    }
+    const evidenceState = evidenceExists ? eventState : eventAgeMs <= 10 * 60_000 ? "degraded" : "waiting";
+    const evidenceMessage = evidenceExists
+      ? `${eventMessage}; latest evidence file is stored locally`
+      : `${eventMessage}; latest evidence file is not confirmed locally`;
+    this.setService("evidence_pipeline", evidenceState, evidenceMessage, false);
+
+    const telemetryTime = Date.parse(telemetry?.timestamp ?? "");
+    const telemetryAgeMs = Number.isFinite(telemetryTime) ? Math.max(0, now - telemetryTime) : Number.POSITIVE_INFINITY;
+    const externalSitl = telemetry?.connected === true
+      && telemetry.vehicle_source === "px4_sitl"
+      && telemetryAgeMs <= 30_000;
+    if (externalSitl) {
+      const ageSeconds = Math.round(telemetryAgeMs / 1000);
+      const detail = `Live PX4 SITL telemetry observed (${ageSeconds}s old); runtime is outside this launcher`;
+      for (const name of ["px4", "vehicle", "telemetry"]) this.setService(name, "running", detail, false);
+    } else {
+      const detail = "No fresh PX4 SITL telemetry observed; launcher has not started this runtime";
+      for (const name of ["px4", "vehicle", "telemetry"]) {
+        if (!this.services[name].owned) this.setService(name, "waiting", detail, false);
+      }
+    }
   }
 
   snapshot() {

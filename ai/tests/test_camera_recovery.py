@@ -128,8 +128,10 @@ class RecoveryTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *_): pass
             def read(self, _limit): return self.data
-        def opener(_source, timeout):
+        requests = []
+        def opener(camera_request, timeout):
             self.assertEqual(timeout, 5)
+            requests.append(camera_request)
             value = next(outcomes)
             if isinstance(value, Exception): raise value
             return Response(value)
@@ -142,8 +144,70 @@ class RecoveryTests(unittest.TestCase):
             report=states.append)
         self.assertEqual(camera.read(), (True, "decoded-frame"))
         self.assertEqual(delays, [1])
+        self.assertEqual(requests[0].full_url, "http://phone/shot.jpg")
+        self.assertEqual(requests[0].get_header("Accept"), "image/jpeg")
+        self.assertEqual(requests[0].get_header("Cache-control"), "no-cache")
+        self.assertEqual(requests[0].get_header("Connection"), "close")
         module.VideoCapture.assert_not_called()
         self.assertEqual(camera.state, "running")
+
+    def test_snapshot_fetches_a_fresh_jpeg_for_every_read(self):
+        calls = []
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read(self, _limit): return b"\xff\xd8same-frame\xff\xd9"
+
+        def opener(camera_request, timeout):
+            calls.append((camera_request, timeout))
+            return Response()
+
+        module = Mock()
+        module.error = cv2.error
+        module.imdecode.side_effect = ["first", "second"]
+        capture = SnapshotCapture(module, "http://phone/shot.jpg", opener=opener, attempts=1)
+        self.assertEqual(capture.read(), (True, "first"))
+        self.assertEqual(capture.read(), (True, "second"))
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(call[0].get_header("Connection") == "close" for call in calls))
+        self.assertTrue(all(call[0].get_header("Cache-control") == "no-cache" for call in calls))
+
+    def test_interrupted_snapshot_response_recovers_with_the_exact_error_preserved(self):
+        outcomes = iter([OSError("response interrupted"), b"\xff\xd8jpeg\xff\xd9"])
+
+        class Response:
+            def __init__(self, data): self.data = data
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read(self, _limit): return self.data
+
+        def opener(_request, timeout):
+            value = next(outcomes)
+            if isinstance(value, Exception): raise value
+            return Response(value)
+
+        module = Mock()
+        module.error = cv2.error
+        module.imdecode.return_value = "frame"
+        camera = RecoveringCapture(module, "http://phone/shot.jpg", attempts=2, sleeper=lambda _: None,
+            factory=lambda: SnapshotCapture(module, "http://phone/shot.jpg", attempts=1, opener=opener),
+            report=lambda _: None)
+        self.assertEqual(camera.read(), (True, "frame"))
+        self.assertEqual(camera.last_error, "")
+
+    def test_snapshot_unavailability_keeps_last_camera_error_after_budget_exhaustion(self):
+        def opener(_request, timeout):
+            raise ConnectionRefusedError(111, "Connection refused")
+
+        module = Mock()
+        module.error = cv2.error
+        camera = RecoveringCapture(module, "http://phone/shot.jpg", attempts=2, sleeper=lambda _: None,
+            factory=lambda: SnapshotCapture(module, "http://phone/shot.jpg", attempts=1, opener=opener),
+            report=lambda _: None)
+        self.assertEqual(camera.read(), (False, None))
+        self.assertIn("capture recovery budget exhausted", camera.last_error)
+        self.assertIn("Connection refused", camera.last_error)
 
 
 if __name__ == "__main__":

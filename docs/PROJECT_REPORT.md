@@ -1,7 +1,8 @@
 # RAKSHA AI / Disaster Response Drone — Project Report
 
-**Report date:** 30 November 2026  
-**Project:** SIH Drone 2026 — RAKSHA AI disaster-response command center  
+**Report date:** 6 December 2026
+
+**Project:** SIH Drone 2026 — RAKSHA AI disaster-response command center
 **Repository supplied by the team:** <https://github.com/gamerboy-hardik/Sih-Drone-2026>
 
 > This report describes what is present in the recovered project source and its technical handoff documents. A feature appearing in source code does not by itself prove it is validated on the Raspberry Pi, camera, or aircraft. Current runtime observations and those limits are called out separately below.
@@ -139,9 +140,13 @@ These addresses are runtime values for the current hotspot and may change. The W
 
 Earlier handoff entries record automated verification of Python, backend, PostgreSQL/PostGIS, and dashboard paths at different milestones. They also explicitly list hardware validation as incomplete. Treat those test results as historical project records; rerun the relevant checks against the current checkout before a release.
 
+On 6 December 2026, the user supplied dashboard screenshots showing the Pi, camera, AI detector, and evidence pipeline as running with recent events, while PX4 and MAVLink/Vehicle were waiting in the launcher view. A later mission screenshot showed the Autonomous Nav queue with one completed three-waypoint mission and one active two-waypoint mission, marked `SIM · RTL`. The map screenshot showed the PX4 SITL aircraft near `47.3973206, 8.5565468` (Zurich-area PX4 SITL default) while presentation/survivor examples were around `19.04, 73.02` (Maharashtra). This geographic mismatch explains why a combined map view zoomed out across Europe and India. The screenshot is evidence of the UI state at that moment, not a guarantee that those workers or mission are still running now.
+
+The UI fixes in this repository separate flight, mission, stored-detection, and presentation map contexts; label stored records and scenarios explicitly; add a distance warning for a mission route that is far from fresh SITL telemetry; and improve the mission confirmation dialog and responsive map layout. See [UI/UX audit](UI_UX_AUDIT.md) for the review findings and verification limitations.
+
 ## 7. What is still incomplete or needs validation
 
-- Re-run the complete test suites and production frontend build from the current project copy.
+- Rerun the two database-backed integration tests with a dedicated `TEST_DATABASE_URL`; they were skipped in this review because no test database was configured. The available backend, Pi unit, dashboard lint, and webpack production-build checks passed as recorded in `UI_UX_AUDIT.md`.
 - Confirm the Raspberry Pi agent, active detector, current camera, and evidence worker directly on the Pi after every network/IP change.
 - Confirm that the currently served phone URL returns frames consistently, not just a single successful snapshot.
 - Validate actual detector quality, false positives, and performance on representative aerial/disaster imagery. The model detects a person class; source code alone does not establish survivor identification or urgency classification accuracy.
@@ -151,6 +156,69 @@ Earlier handoff entries record automated verification of Python, backend, Postgr
 - Add authentication/authorization and deployment hardening before exposing detection, telemetry, or mission APIs beyond a trusted development network. The Pi agent and launcher-control routes have authentication, but do not assume that every API route is production-secured.
 - Establish backup/restore, database retention, model provenance/checksum, and operational monitoring before field use.
 - Survivor reference scenarios are presentation examples. They must remain visually distinguished from real detections and evidence.
+
+## 7A. Raspberry Pi role and data lifecycle
+
+The Raspberry Pi is the **edge-processing and device-side service host**. It can be headless; a monitor, keyboard, and mouse are not required after network and systemd setup. Its intended sequence is:
+
+1. A phone/IP camera, USB/ADB phone, or Linux V4L2 camera provides frames or snapshots.
+2. `ai/person_detection.py` selects the source using launcher-supplied configuration and reads frames through the camera-source module.
+3. `ai/detection/yolo11.py` prepares model input and executes the YOLO11n ONNX model using ONNX Runtime; the event builder formats person boxes, confidence, source, camera, timestamp, and evidence metadata.
+4. The detector writes evidence locally and enqueues the metadata/image in a SQLite outbox. A separate delivery worker sends and retries the metadata and image to the Windows backend. This lets capture continue during a temporary network outage.
+5. `scripts/pi_agent.py`, normally managed by `disaster-pi-agent.service`, accepts authenticated, validated start/stop/status requests from the Windows launcher. It supervises known application processes; it is not a general remote shell.
+6. Optional MAVSDK vehicle and telemetry processes can receive PX4 SITL state over MAVLink/UDP. These are separate from person detection. Pi-side mission execution and physical flight are not implied by the presence of a Pi or camera.
+
+**Pi state that needs real-device verification:** the currently booted service, token-authenticated health, selected camera URL/device, last frame time, inference process, pending/quarantined outbox counts, actual image delivery, CPU/thermal/storage capacity, and network reachability. A healthy backend, an old Pi event, or a green dashboard card alone cannot establish all of these. Camera snapshot success also does not prove sustained video or good detection accuracy.
+
+## 7B. Windows PC role and data lifecycle
+
+The Windows PC is the **ground-station host and operator console** in the recovered local setup:
+
+- Docker Desktop / Docker Compose starts PostgreSQL with PostGIS and a persistent volume. SQL migrations create and evolve detection, object, telemetry, mission, and waypoint records.
+- The Node.js/Express backend validates and stores requests, serves health and query APIs, accepts evidence, exposes mission endpoints, and provides authenticated launcher endpoints. `backend/src/` contains routing, validation, persistence, and launcher control logic.
+- The PowerShell launcher starts/checks the database, backend, dashboard, and optional WSL/PX4 services. It chooses the Windows Wi-Fi address the Pi must use; switching Wi-Fi/hotspot can change this address and requires updating the camera/Pi/backend configuration.
+- The Next.js/React/TypeScript dashboard in `dashboard/` is the operator interface: overview, maps, detections, survivors, alerts, vision/evidence, mission planning, telemetry, reports, analytics, and launcher. The Next.js frontend fetches data from the backend; it does not itself run the Pi's YOLO inference.
+- WSL2 Ubuntu can host PX4 SITL and Gazebo. MAVSDK communicates with the simulated PX4 vehicle over MAVLink/UDP; telemetry flows to the backend/database/dashboard. A distinct mission worker loads ordered waypoint missions and reports progress/RTL status. This is a simulation path and requires PX4/Gazebo and explicit `px4_sitl` execution configuration.
+
+**Windows state that needs verification:** Docker/PostGIS health, API/database mode (memory mode loses data on restart), dashboard/backend process versions and ports, Wi-Fi IPv4 reachability from Pi, WSL2/PX4/Gazebo installation, telemetry freshness, and SITL mission worker readiness. The user previously reported reinstalling Docker and formatting the Windows system drive; PX4/Gazebo were reported as uninstalled at that time. Later screenshots showed a PX4 SITL label and mission UI progress, but no fresh shell/session verification of the current WSL PX4/Gazebo installation was possible in this review.
+
+## 7C. Data paths and boundaries
+
+```text
+PI CAMERA → Pi/OpenCV → ONNX person detector → JPEG + event → Pi SQLite outbox
+    → authenticated/retrying HTTP delivery → Windows Express API → PostgreSQL/PostGIS
+    → dashboard stored detection/evidence views
+
+PX4 SITL → MAVLink/UDP → MAVSDK telemetry/mission worker → Windows API/database
+    → dashboard flight view, telemetry, mission queue, and map
+
+Presentation cards/photos/replay → dashboard-only illustrative scenario data
+```
+
+Important distinctions:
+
+- A detected person's image does not by itself give the person a GPS coordinate. Existing events may be positioned using aircraft telemetry at capture time; the map labels those as aircraft coordinates, not survivor location.
+- Dashboard demonstration survivors, alerts, hazard markers, stock photographs, and map replay are presentation data. They must not be treated as Pi detections, verified incidents, or emergency dispatches.
+- The Video Search iframe is an external app at `godlike.web.app`; uploads/search run outside this repository's API/database and require separate data-handling review.
+- The browser screenshot showed the live flight far from the Maharashtra demo sector. Those are two different contexts and should not be fitted into one map viewport unless an operator explicitly selects a broad comparison view.
+
+## 7D. What each part is for
+
+| Part | Why it exists | Primary result |
+|---|---|---|
+| Pi camera adapter | Accommodate field phone/IP/V4L2 image sources | Frames for local inference |
+| Pi YOLO/ONNX detector | Keep person inference near the camera and reduce dependence on uplink quality | Person boxes and event metadata; not autonomous survivor verification |
+| Pi SQLite outbox | Preserve events/evidence across outages or temporary backend loss | Retryable local queue |
+| Pi agent/systemd | Allow a headless Pi service to be started/monitored through a constrained authenticated API | Known-process lifecycle control |
+| Windows Express API | Central validation and service boundary for all records | Queryable API, accepted event/evidence/telemetry/mission data |
+| Postgres/PostGIS | Persist records and support geographic indexing | Durable relational/geospatial store |
+| Dashboard | Give operators one place to inspect system and mission state | Human-reviewed operational picture |
+| WSL/PX4 SITL/Gazebo | Exercise MAVLink and mission behavior without a physical aircraft | Simulated flight/telemetry when installed and running |
+| Human approval and PX4 | Keep people responsible for decisions and the flight controller responsible for flight-critical stabilization | Explicit operations; no GPIO motor control from the Pi |
+
+## 7E. UI/UX review and changed files
+
+The 6 December review identified and addressed the issues documented in [UI_UX_AUDIT.md](UI_UX_AUDIT.md). In summary: map contexts no longer mix unrelated layers by default; demonstration markers remain inside the demonstration view; map tiles and stored records are labelled; map height adapts to viewport size; navigation has more room; dark mission-card headings have stronger contrast; mission coordinate distance is visible before queueing; destructive mission actions have explicit confirmation; static alerts no longer claim to be real-time; stored evidence is no longer presented as a recording or active inference overlay; and survivor examples use the same illustrative Maharashtra map sector.
 
 ## 8. Local development and startup
 

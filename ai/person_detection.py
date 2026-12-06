@@ -40,6 +40,7 @@ CONFIDENCE_THRESHOLD = 0.40
 NMS_THRESHOLD = 0.45
 PERSON_CLASS = 0
 SAVE_INTERVAL = 2.0
+SNAPSHOT_SAVE_INTERVAL = 15.0
 TRUE_VALUES = {"1", "true", "yes", "on"}
 
 
@@ -57,6 +58,17 @@ def preview_enabled(environ=None):
     if environment_flag("DISASTER_HEADLESS", environ=environ):
         return False
     return environment_flag("DISASTER_PREVIEW", default=True, environ=environ)
+
+
+def detection_save_interval(camera_source, environ=None):
+    """Keep snapshot-phone demos from writing duplicate evidence every frame."""
+    environ = os.environ if environ is None else environ
+    is_snapshot_source = camera_source.lower().split("?", 1)[0].endswith(("/shot.jpg", "/photo.jpg"))
+    default_value = SNAPSHOT_SAVE_INTERVAL if is_snapshot_source else SAVE_INTERVAL
+    value = float(environ.get("DISASTER_DETECTION_SAVE_INTERVAL_SECONDS", str(default_value)))
+    if not 1.0 <= value <= 3600.0:
+        raise ValueError("DISASTER_DETECTION_SAVE_INTERVAL_SECONDS must be between 1 and 3600")
+    return value
 
 
 def annotate_detections(cv2_module, frame, detections):
@@ -113,6 +125,7 @@ def run_detection_loop(
     log_file=LOG_FILE,
     evidence_dir=EVIDENCE_DIR,
     state_max_age_seconds=10.0,
+    save_interval_seconds=SAVE_INTERVAL,
 ):
     """Run inference and durable delivery; display_preview controls GUI use only."""
     last_saved_time = 0
@@ -141,7 +154,7 @@ def run_detection_loop(
         annotate_detections(cv2_module, frame, detections)
 
         current_time = time.time()
-        if person_count > 0 and current_time - last_saved_time >= SAVE_INTERVAL:
+        if person_count > 0 and current_time - last_saved_time >= save_interval_seconds:
             timestamp = datetime.now(timezone.utc).isoformat()
             detection_id = str(uuid.uuid4())
             image_filename = f"{detection_id}.jpg"
@@ -184,6 +197,8 @@ def main():
     backend_url = os.environ.get("BACKEND_URL", "http://localhost:3000/api/detections")
     state_max_age_seconds = float(os.environ.get("VEHICLE_STATE_MAX_AGE_SECONDS", "10"))
     telemetry_interval_seconds = float(os.environ.get("TELEMETRY_INTERVAL_SECONDS", "5"))
+    snapshot_interval_seconds = float(os.environ.get("DISASTER_SNAPSHOT_INTERVAL_SECONDS", "1"))
+    save_interval_seconds = detection_save_interval(camera_source)
     display_preview = preview_enabled()
 
     os.makedirs(EVIDENCE_DIR, exist_ok=True)
@@ -201,7 +216,7 @@ def main():
         )
         delivery_thread.start()
 
-    camera = RecoveringCapture(cv2, camera_source)
+    camera = RecoveringCapture(cv2, camera_source, snapshot_interval_seconds=snapshot_interval_seconds)
     if not camera.isOpened():
         print("ERROR: Could not open Hawkeye camera")
         return 1
@@ -243,6 +258,7 @@ def main():
             camera_source,
             display_preview=display_preview,
             state_max_age_seconds=state_max_age_seconds,
+            save_interval_seconds=save_interval_seconds,
         )
     except CaptureUnavailable:
         return 2

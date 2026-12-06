@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Camera, Cpu, Crosshair, Eye, Zap } from 'lucide-react';
+import { Camera, Cpu, Eye, Zap } from 'lucide-react';
 import { fetchDetections, fetchLauncherStatus, fetchMissions, fetchTelemetry, getEvidenceUrl } from '../../lib/api';
 import AutoRefresh from '../../components/AutoRefresh';
 
@@ -28,13 +28,13 @@ export default async function LiveOperationsPage() {
       <AutoRefresh intervalMs={4000} />
       <div className="flex flex-wrap items-center justify-between gap-3 bg-panel border border-line p-3 rounded font-mono text-xs">
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" /><h1 className="text-xs font-bold uppercase tracking-wider">Live multi-spectral vision console</h1></div>
+          <div className="flex items-center gap-2"><span className={'w-2 h-2 rounded-full ' + (cameraState === 'running' ? 'bg-green-500' : 'bg-slate-400')} /><h1 className="text-xs font-bold uppercase tracking-wider">Vision and evidence review</h1></div>
           <div className="h-4 w-px bg-hover" />
           <div className="flex items-center gap-1.5"><span className="text-muted font-bold uppercase">Drone feed:</span><strong>{latest?.vehicle_source === 'px4_sitl' ? 'PX4-SITL' : latest?.vehicle_source ?? 'WAITING'}</strong></div>
         </div>
         <div className="flex items-center gap-2">
-          <span className="px-2.5 py-1 rounded border bg-green-50 border-green-200 text-green-700 font-bold">BBOX ON</span>
-          <span className="px-2.5 py-1 rounded border bg-inset border-line text-secondary font-bold">HUD ON</span>
+          <span className="px-2.5 py-1 rounded border bg-inset border-line text-secondary font-bold">{cameraState === 'running' ? 'CAMERA SERVICE RUNNING' : 'CAMERA NOT RUNNING'}</span>
+          <span className="px-2.5 py-1 rounded border bg-inset border-line text-secondary font-bold">{evidence ? 'STORED EVIDENCE AVAILABLE' : 'NO STORED EVIDENCE'}</span>
           <Link href="/detections" className="px-3 py-1 bg-inset hover:bg-hover border border-line text-foreground rounded font-bold flex items-center gap-1.5"><Camera className="w-3.5 h-3.5 text-red-700" /> Evidence archive</Link>
         </div>
       </div>
@@ -65,12 +65,12 @@ export default async function LiveOperationsPage() {
           <Readout label="MISSION ID" value={mission?.name ?? 'NO ACTIVE MISSION'} />
           <Readout label="GPS COORDINATES" value={latest?.latitude != null && latest?.longitude != null ? latest.latitude.toFixed(5) + ', ' + latest.longitude.toFixed(5) : 'UNAVAILABLE'} accent />
           <Readout label="ALTITUDE / SPEED" value={(latest?.relative_altitude_m?.toFixed(1) ?? '—') + 'm @ ' + (latest?.velocity_mps?.toFixed(1) ?? '—') + 'm/s'} />
-          <Readout label="AI OBJECT COUNT" value={evidence ? String(evidence.person_count) : '—'} accent />
+          <Readout label="LAST STORED OBJECT COUNT" value={evidence ? String(evidence.person_count) : '—'} accent />
           <Readout label="FLIGHT MODE" value={latest?.flight_mode ?? 'UNAVAILABLE'} />
         </div>
         <div className="flex flex-wrap items-center justify-between text-muted gap-2">
           <div className="flex items-center gap-2"><Cpu className="w-3.5 h-3.5 text-red-700" /><span>Inference source: YOLO11n ONNX / durable Disaster evidence pipeline</span></div>
-          <span className={latest?.connected ? 'text-green-700 font-bold' : 'text-orange-700 font-bold'}>{latest?.connected ? 'VEHICLE TELEMETRY LIVE' : 'WAITING FOR TELEMETRY'}</span>
+          <span className={latest?.connected ? 'text-green-700 font-bold' : 'text-orange-700 font-bold'}>{latest?.connected ? 'LATEST VEHICLE TELEMETRY' : 'WAITING FOR TELEMETRY'}</span>
         </div>
       </div>
     </div>
@@ -83,8 +83,8 @@ function VisionPanel({ title, icon, cameraPreviewUrl, cameraRunning = false, ima
   return (
     <section className="bg-panel border border-line rounded overflow-hidden flex flex-col">
       <div className="p-3 bg-panel border-b border-line flex items-center justify-between font-mono text-xs">
-        <div className="flex items-center gap-2">{icon}<span className="font-bold uppercase text-[13px]">{title}</span><span className="text-[11px] px-1.5 py-0.5 rounded bg-hover border border-line-strong text-secondary">{thermal ? 'DEMO' : 'LIVE API'}</span></div>
-        <div className={thermal ? 'text-red-700 font-bold' : cameraRunning ? 'text-green-700 font-bold' : cameraPreviewUrl ? 'text-orange-700 font-bold' : 'text-orange-700 font-bold'}>{thermal ? 'IRONBOW' : cameraRunning ? 'CAMERA + AI LIVE' : cameraPreviewUrl ? 'CAMERA PREVIEW' : 'EVIDENCE FALLBACK'}</div>
+        <div className="flex items-center gap-2">{icon}<span className="font-bold uppercase text-[13px]">{title}</span><span className="text-[11px] px-1.5 py-0.5 rounded bg-hover border border-line-strong text-secondary">{thermal ? 'ILLUSTRATION' : cameraPreviewUrl ? 'CAMERA SNAPSHOT' : imageUrl ? 'STORED EVIDENCE' : 'NO SOURCE'}</span></div>
+        <div className={thermal ? 'text-orange-800 font-bold' : cameraRunning ? 'text-green-700 font-bold' : 'text-orange-700 font-bold'}>{thermal ? 'THERMAL EFFECT · SIMULATED' : cameraRunning ? 'CAMERA SERVICE RUNNING' : cameraPreviewUrl ? 'CAMERA SNAPSHOT URL' : imageUrl ? 'STORED EVIDENCE' : 'NO CAMERA OR EVIDENCE'}</div>
       </div>
       <div className="relative aspect-video bg-slate-950 overflow-hidden select-none flex items-center justify-center">
         {cameraPreviewUrl && !thermal ? (
@@ -92,12 +92,9 @@ function VisionPanel({ title, icon, cameraPreviewUrl, cameraRunning = false, ima
           // eslint-disable-next-line @next/next/no-img-element
           <img src={cameraPreviewUrl} alt="Current Android phone camera preview" className="absolute inset-0 w-full h-full object-contain bg-black" />
         ) : imageUrl ? <div className="absolute inset-0 bg-center bg-cover" style={{ backgroundImage: 'url(' + imageUrl + ')', filter: thermal ? 'grayscale(1) contrast(1.8) sepia(1) saturate(4) hue-rotate(320deg)' : undefined }} /> : <span className="relative z-10 text-slate-300 font-mono text-xs">NO IMAGE SOURCE</span>}
-        <div className="absolute inset-0 pointer-events-none p-4 flex flex-col justify-between font-mono text-green-300 text-xs">
-          <div className="w-full h-px bg-red-500/30 absolute top-1/2 left-0" /><div className="h-full w-px bg-red-500/30 absolute top-0 left-1/2" />
-          <div className="flex justify-between z-10"><span className="bg-black/70 p-1.5 rounded">REC ● {title.slice(0, 12)}</span><span className="bg-black/70 p-1.5 rounded">{detail}</span></div>
-          <Crosshair className="w-7 h-7 text-red-500 self-center z-10" />
-          <div className="flex justify-between items-end z-10"><span className="bg-red-600 text-white font-bold px-1.5 py-0.5">{label}</span><span className="bg-black/70 p-1.5 rounded">EDGE AI OVERLAY</span></div>
-        </div>
+        {cameraPreviewUrl && !thermal && cameraRunning && <div className="absolute inset-0 pointer-events-none p-4 flex flex-col justify-between font-mono text-green-300 text-xs"><div className="flex justify-between z-10"><span className="bg-black/70 p-1.5 rounded">CAMERA PREVIEW · NO RECORDING</span><span className="bg-black/70 p-1.5 rounded">{detail}</span></div><div className="flex justify-between items-end z-10"><span className="bg-green-700 text-white font-bold px-1.5 py-0.5">{label}</span><span className="bg-black/70 p-1.5 rounded">NO INFERENCE OVERLAY</span></div></div>}
+        {imageUrl && !cameraPreviewUrl && <span className="absolute top-3 left-3 bg-black/75 text-white font-mono text-[10px] px-2 py-1 rounded">STORED EVIDENCE · NOT A LIVE FRAME</span>}
+        {thermal && imageUrl && <span className="absolute top-3 right-3 bg-black/75 text-white font-mono text-[10px] px-2 py-1 rounded">COLOR EFFECT ONLY · NO THERMAL SENSOR</span>}
       </div>
     </section>
   );

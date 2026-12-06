@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: disaster
       POSTGRES_PASSWORD: local-development-only
     ports:
-      - "${POSTGRES_PORT:-55432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-55433}:5432"
     volumes:
       - disaster_postgres:/var/lib/postgresql/data
       - ./database/migrations:/docker-entrypoint-initdb.d:ro

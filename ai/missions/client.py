@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any
 from urllib import error, request
@@ -54,6 +55,9 @@ class MissionApiClient:
     def _request(self, method: str, path: str, body: dict[str, Any] | None = None, *, empty_ok: bool = False) -> Any:
         encoded = None if body is None else json.dumps(body).encode("utf-8")
         headers = {} if encoded is None else {"Content-Type": "application/json"}
+        token = os.environ.get("BACKEND_INGEST_TOKEN", "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         last_error: Exception | None = None
         for attempt in range(self.attempts):
             try:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import time
 
 import numpy as np
@@ -24,7 +24,9 @@ class SnapshotCapture:
         timeout_seconds: float = 5.0,
         attempts: int = 15,
         retry_delay_seconds: float = 1.0,
+        min_interval_seconds: float = 1.0,
         sleeper=time.sleep,
+        clock=time.monotonic,
     ):
         self.cv2 = cv2_module
         self.source = source
@@ -32,7 +34,12 @@ class SnapshotCapture:
         self.timeout_seconds = timeout_seconds
         self.attempts = attempts
         self.retry_delay_seconds = retry_delay_seconds
+        if not 0.5 <= min_interval_seconds <= 5.0:
+            raise ValueError("snapshot interval must be between 0.5 and 5 seconds")
+        self.min_interval_seconds = min_interval_seconds
         self.sleeper = sleeper
+        self.clock = clock
+        self.last_request_started_at = None
         self.closed = False
         self.last_error = ""
         self.failure_kind = None
@@ -45,7 +52,24 @@ class SnapshotCapture:
             return False, None
         for attempt in range(self.attempts):
             try:
-                with self.opener(self.source, timeout=self.timeout_seconds) as response:
+                # A snapshot endpoint is deliberately rate-limited. Inference can
+                # finish faster than the phone can safely serve a new JPEG; keeping
+                # this synchronous also guarantees one in-flight camera request.
+                if self.last_request_started_at is not None:
+                    remaining = self.min_interval_seconds - (self.clock() - self.last_request_started_at)
+                    if remaining > 0:
+                        self.sleeper(remaining)
+                self.last_request_started_at = self.clock()
+                # A snapshot is a finite, one-frame HTTP response.  Do not retain
+                # an MJPEG/video client or a cached browser-style response between
+                # reads: every call deliberately asks the camera for a fresh JPEG.
+                request = Request(self.source, headers={
+                    "Accept": "image/jpeg",
+                    "Cache-Control": "no-cache",
+                    "Pragma": "no-cache",
+                    "Connection": "close",
+                })
+                with self.opener(request, timeout=self.timeout_seconds) as response:
                     encoded = response.read(MAX_SNAPSHOT_BYTES + 1)
                 if not encoded:
                     raise ValueError("camera returned an empty snapshot")
@@ -59,9 +83,14 @@ class SnapshotCapture:
                 self.last_error = ""
                 self.failure_kind = None
                 return True, frame
-            except (OSError, ValueError) as error:
+            # Some unit-test camera facades intentionally expose only imdecode;
+            # production OpenCV supplies ``error``.  Keep both interfaces valid.
+            except (OSError, ValueError, getattr(self.cv2, "error", RuntimeError)) as error:
                 self.last_error = str(error)
                 self.failure_kind = "source_unavailable" if isinstance(error, OSError) else "temporary_frame_failure"
+                # The retry backoff below already spaces failed requests. Reset the
+                # successful-read limiter so a retry does not sleep twice.
+                self.last_request_started_at = None
                 if attempt + 1 < self.attempts:
                     self.sleeper(self.retry_delay_seconds)
         return False, None
@@ -97,6 +126,7 @@ class RecoveringCapture:
     """
 
     def __init__(self, cv2_module, source, *, attempts=6, sleeper=time.sleep,
+                 snapshot_interval_seconds=1.0,
                  factory=None, report=print):
         if not 1 <= attempts <= 20:
             raise ValueError("capture attempts must be between 1 and 20")
@@ -104,6 +134,7 @@ class RecoveringCapture:
         self.source = source
         self.attempts = attempts
         self.sleeper = sleeper
+        self.snapshot_interval_seconds = snapshot_interval_seconds
         self.factory = factory or self._open
         self.report = report
         self.capture = None
@@ -119,7 +150,10 @@ class RecoveringCapture:
 
     def _open(self):
         if _is_snapshot_url(self.source):
-            return SnapshotCapture(self.cv2, self.source, attempts=1)
+            return SnapshotCapture(
+                self.cv2, self.source, attempts=1,
+                min_interval_seconds=self.snapshot_interval_seconds,
+            )
         if self.source.startswith(("http://", "https://")):
             # FFmpeg accepts these open-only properties; never fall back to an
             # unbounded backend when the installed backend rejects them.
@@ -148,8 +182,12 @@ class RecoveringCapture:
                     self.last_error = ""
                     self._state("running")
                     return True, frame
+                detail = getattr(self.capture, "last_error", "")
+                if detail:
+                    self.last_error = detail
                 self._state(getattr(self.capture, "failure_kind", None) or "temporary_frame_failure")
-            except (OSError, ValueError, self.cv2.error):
+            except (OSError, ValueError, self.cv2.error) as error:
+                self.last_error = str(error)
                 self._state("source_unavailable")
             finally:
                 if self.state != "running" and self.capture is not None:
@@ -158,7 +196,8 @@ class RecoveringCapture:
             if attempt + 1 < self.attempts:
                 self._state("recovering")
                 self.sleeper(min(2 ** attempt, 8))
-        self.last_error = "capture recovery budget exhausted"
+        prefix = "capture recovery budget exhausted"
+        self.last_error = f"{prefix}; last camera error: {self.last_error}" if self.last_error else prefix
         self._state("permanently_failed")
         return False, None
 

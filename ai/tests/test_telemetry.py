@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from ai.telemetry.delivery import deliver_telemetry_pending, telemetry_url
 from ai.telemetry.event import TelemetryEvent
@@ -53,11 +54,13 @@ class TelemetryTests(unittest.TestCase):
 
     def test_successful_delivery_marks_event(self):
         received = []
+        authorization = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["content-length"]))
                 received.append(json.loads(body))
+                authorization.append(self.headers.get("Authorization"))
                 self.send_response(201)
                 self.end_headers()
 
@@ -71,10 +74,13 @@ class TelemetryTests(unittest.TestCase):
             event = self._event()
             self.outbox.enqueue(event)
             url = f"http://127.0.0.1:{server.server_port}/api/detections"
-            result = deliver_telemetry_pending(self.outbox, url)
+            token = "i" * 43
+            with patch.dict("os.environ", {"BACKEND_INGEST_TOKEN": token}):
+                result = deliver_telemetry_pending(self.outbox, url)
             self.assertEqual((result.attempted, result.delivered, result.failed), (1, 1, 0))
             self.assertTrue(self.outbox.is_delivered(event.telemetry_id))
             self.assertEqual(received[0]["vehicle_source"], "px4_sitl")
+            self.assertEqual(authorization, [f"Bearer {token}"])
             self.assertEqual(telemetry_url(url), f"http://127.0.0.1:{server.server_port}/api/telemetry")
         finally:
             server.shutdown()

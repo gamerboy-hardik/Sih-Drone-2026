@@ -1,9 +1,9 @@
-import { fetchMissions, fetchSystemStatus } from '../../lib/api';
+import { fetchMissions, fetchSystemStatus, fetchTelemetry } from '../../lib/api';
 import MissionConsole from '../../components/MissionConsole';
 import styles from './missions.module.css';
 
 export default async function MissionsPage() {
-  const [missions, system] = await Promise.all([fetchMissions(), fetchSystemStatus()]);
+  const [missions, system, telemetry] = await Promise.all([fetchMissions(), fetchSystemStatus(), fetchTelemetry(1)]);
   const executionEnvironment = system.mission_execution_environment ?? 'unavailable';
 
   return (
@@ -19,7 +19,7 @@ export default async function MissionsPage() {
           {executionEnvironment === 'px4_sitl' ? 'SIMULATION · PX4 SITL' : 'EXECUTION LOCKED'}
         </div>
       </header>
-      <MissionConsole initialMissions={missions ?? []} executionEnvironment={executionEnvironment} loadFailed={missions === null} />
+      <MissionConsole initialMissions={missions ?? []} initialTelemetry={telemetry?.[0] ?? null} executionEnvironment={executionEnvironment} loadFailed={missions === null} />
     </div>
   );
 }

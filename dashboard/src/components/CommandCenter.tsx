@@ -92,7 +92,7 @@ export default function CommandCenter(props: Props) {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <section className="xl:col-span-8 min-w-0 bg-panel border border-line rounded overflow-hidden flex flex-col min-h-[560px]">
           <div className="p-3 bg-panel border-b border-line flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-green-500" /><h2 className="text-xs font-bold font-mono uppercase tracking-wider">Live disaster tactical map — Raksha field sector</h2></div>
+            <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-green-500" /><h2 className="text-xs font-bold font-mono uppercase tracking-wider">Operational map — Raksha response scenario</h2></div>
             <Link href="/map" className="text-secondary hover:text-foreground flex items-center gap-1 text-xs font-mono font-bold uppercase">Expand map view <ArrowRight className="w-3 h-3" /></Link>
           </div>
           <div className="flex-1 relative"><MapClientWrapper detections={detections} latestTelemetry={telemetry} mission={activeMission} /></div>
@@ -117,7 +117,7 @@ export default function CommandCenter(props: Props) {
           <section className="bg-panel border border-line rounded p-3.5">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-line mb-2">
               <div className="flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5 text-red-700" /><span className="text-xs font-bold font-mono uppercase tracking-wider">AI rescue priority queue</span></div>
-              <span className="text-[11px] font-mono text-green-700 bg-inset px-1.5 py-0.5 rounded border border-line">LIVE DETECTIONS</span>
+              <span className="text-[11px] font-mono text-secondary bg-inset px-1.5 py-0.5 rounded border border-line">STORED DETECTION RECORDS</span>
             </div>
             <div className="space-y-2">
               {detections.slice(0, 3).map((detection) => (
@@ -134,7 +134,7 @@ export default function CommandCenter(props: Props) {
 
       <section>
         <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-2 text-xs font-bold font-mono text-secondary uppercase tracking-wider"><Radio className="w-3.5 h-3.5 text-green-700" /><span>Real-time drone fleet telemetry (Disaster MAVLink)</span></div>
+          <div className="flex items-center gap-2 text-xs font-bold font-mono text-secondary uppercase tracking-wider"><Radio className="w-3.5 h-3.5 text-green-700" /><span>Latest vehicle telemetry (Disaster MAVLink)</span></div>
           <Link href="/telemetry" className="text-xs font-mono text-secondary hover:text-foreground font-bold flex items-center gap-1 uppercase">Manage fleet <ArrowRight className="w-3 h-3" /></Link>
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">

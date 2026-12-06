@@ -123,6 +123,20 @@ class MissionModelTests(unittest.TestCase):
         self.assertEqual(mission.id, mission_data()["id"])
         self.assertEqual(send.call_count, 2)
 
+    def test_client_uses_server_side_ingestion_credential(self):
+        payload = json.dumps(mission_data()).encode()
+
+        class Response(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): self.close()
+
+        token = "i" * 43
+        with patch.dict("os.environ", {"BACKEND_INGEST_TOKEN": token}), \
+             patch("ai.missions.client.request.urlopen", return_value=Response(payload)) as send:
+            MissionApiClient("http://host:3000/api").claim()
+        self.assertEqual(send.call_args.args[0].headers["Authorization"], f"Bearer {token}")
+
 
 class MissionExecutorTests(unittest.IsolatedAsyncioTestCase):
     def executor(self, vehicle, source="px4_sitl"):

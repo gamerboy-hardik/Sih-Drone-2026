@@ -65,6 +65,9 @@ def build_process_specs(config: dict, project_root: Path, python: str = sys.exec
     camera = config["camera"]
     vehicle = config["vehicle"]
     common = {"BACKEND_URL": config["backend_url"]}
+    ingestion_token = os.environ.get("BACKEND_INGEST_TOKEN", "").strip()
+    if ingestion_token:
+        common["BACKEND_INGEST_TOKEN"] = ingestion_token
     specs: list[ProcessSpec] = []
     if camera["mode"] != "none":
         source = camera["device"] if camera["mode"] == "v4l2" else camera["url"]
@@ -156,7 +159,7 @@ class PiServiceManager:
                 if handle:
                     handle.close()
             self.processes.clear()
-            for name in ("camera", "vehicle", "evidence_pipeline", "telemetry"):
+            for name in ("camera", "vehicle", "ai_detector", "evidence_pipeline", "telemetry"):
                 self._set(name, "stopped", "Launcher-owned service stopped")
             return self.status()
 
@@ -276,7 +279,7 @@ class PiServiceManager:
         if not database.exists():
             return None
         try:
-            with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=0.1)) as connection:
+            with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=0.1)) as connection:
                 rows = connection.execute("SELECT evidence_status, COUNT(*) FROM outbox WHERE evidence_path IS NOT NULL GROUP BY evidence_status").fetchall()
                 has_telemetry = connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='telemetry_outbox'"

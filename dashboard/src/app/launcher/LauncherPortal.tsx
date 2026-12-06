@@ -63,6 +63,10 @@ export default function LauncherPortal() {
   const counts = useMemo(() => status?.services.reduce<Record<string, number>>((result, service) => {
     result[service.state] = (result[service.state] ?? 0) + 1; return result;
   }, {}) ?? {}, [status]);
+  const externalRuntimeObserved = status?.services.some((service) =>
+    !service.owned && service.state === 'running' && ['raspberry_pi', 'ai_detector', 'px4', 'telemetry'].includes(service.name),
+  ) ?? false;
+  const launcherOwnsRuntime = status?.services.some((service) => service.owned) ?? false;
 
   if (!config) return <main className={styles.shell}><div className={styles.offline}>Waiting for launcher API… {error}</div></main>;
   const patch = <K extends keyof LauncherConfig,>(section: K, value: LauncherConfig[K]) => setConfig({ ...config, [section]: value });
@@ -85,6 +89,18 @@ export default function LauncherPortal() {
       )}
       {laptopMode && (
         <div className={styles.presentation}><strong>LAPTOP PRESENTATION MODE</strong><span>Raspberry Pi bypassed · real YOLO11n ONNX inference only · no simulated detections</span></div>
+      )}
+      {externalRuntimeObserved && (
+        <div className={styles.presentation}>
+          <strong>EXTERNAL RUNTIME OBSERVED</strong>
+          <span>Recent Pi detections or live PX4 telemetry are arriving, but this launcher did not start those processes. Stopped cards mean “not launched here.” Start System is disabled to avoid a duplicate SITL session; Pi process health still requires its agent token.</span>
+        </div>
+      )}
+      {!externalRuntimeObserved && status?.system_state === 'stopped' && (
+        <div className={styles.safety}>
+          <strong>LAUNCHER IDLE</strong>
+          <span>Service cards track processes started or checked by this launcher. Pi health is token-protected; an external worker may need checking on the device.</span>
+        </div>
       )}
 
       <section className={`${styles.panel} ${styles.networkPanel}`} aria-label="Network mode and field link health">
@@ -159,8 +175,8 @@ export default function LauncherPortal() {
           </details>}
           <label>Remote control token <small>optional; leave blank when using this PC</small><input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" /></label>
           <div className={styles.actions}>
-            <button className={styles.primary} disabled={busy || status?.action_in_progress} onClick={() => void action('start')}>Start System</button>
-            <button disabled={busy || status?.action_in_progress} onClick={() => void action('stop')}>Stop System</button>
+            <button className={styles.primary} disabled={busy || status?.action_in_progress || externalRuntimeObserved || status?.system_state === 'running'} onClick={() => void action('start')}>{externalRuntimeObserved ? 'External Runtime Active' : 'Start System'}</button>
+            <button disabled={busy || status?.action_in_progress || !launcherOwnsRuntime} onClick={() => void action('stop')}>Stop System</button>
             <button disabled={busy || status?.action_in_progress || (!counts.failed && !status?.recovery_required)} onClick={() => void action('restart-failed')}>Recover Failed / Changed</button>
           </div>
         </div>

@@ -58,7 +58,7 @@ test("launcher configuration validates fixed camera and vehicle profiles", () =>
   assert.equal(defaults.network.mode, "normal");
   assert.equal(defaults.sitl.distribution, "Ubuntu-24.04");
   assert.equal(defaults.sitl.px4_path, "/home/paltr/PX4-Autopilot");
-  assert.equal(defaults.sitl.project_path, "/mnt/c/Users/paltr/OneDrive/Dokumen/New project/Disaster");
+  assert.match(defaults.sitl.project_path, /^\/mnt\/[a-z]\/.*Sih-Drone-2026-main$/);
   const invalid = cloneDefaults();
   invalid.camera.mode = "shell";
   invalid.vehicle.system_address = "bash -c arm";
@@ -198,7 +198,8 @@ test("dashboard health accepts a slow successful operational page response", asy
   await orchestrator._refreshControlPlaneHealth();
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "http://127.0.0.1:3001/launcher");
+  assert.equal(new URL(calls[0].url).pathname, "/launcher");
+  assert.equal(new URL(calls[0].url).hostname, "127.0.0.1");
   assert.equal(calls[0].signal.aborted, false);
   assert.equal(orchestrator.services.dashboard.state, "running");
   assert.match(orchestrator.services.dashboard.message, /ready at \/launcher.*200/i);

@@ -57,12 +57,15 @@ class HttpDeliveryTests(unittest.TestCase):
 
     @patch("urllib.request.urlopen", return_value=Response())
     def test_successful_send_marks_event_delivered(self, urlopen):
-        result = deliver_pending(self.outbox, "http://backend/api/detections")
+        token = "i" * 43
+        with patch.dict("os.environ", {"BACKEND_INGEST_TOKEN": token}):
+            result = deliver_pending(self.outbox, "http://backend/api/detections")
         self.assertEqual(result.delivered, 1)
         state = self.outbox.state(event().detection_id)
         self.assertIsNotNone(state.delivered_at)
         body = json.loads(urlopen.call_args.args[0].data)
         self.assertEqual(body["detection_id"], event().detection_id)
+        self.assertEqual(urlopen.call_args.args[0].headers["Authorization"], f"Bearer {token}")
 
 
 class EvidenceDeliveryTests(unittest.TestCase):
@@ -84,7 +87,9 @@ class EvidenceDeliveryTests(unittest.TestCase):
     def test_successful_multipart_upload_marks_evidence_delivered(self, urlopen):
         self.evidence_path.write_bytes(self.jpeg)
         self.queue_evidence()
-        result = deliver_evidence_pending(self.outbox, "http://backend/api/detections")
+        token = "i" * 43
+        with patch.dict("os.environ", {"BACKEND_INGEST_TOKEN": token}):
+            result = deliver_evidence_pending(self.outbox, "http://backend/api/detections")
         self.assertEqual((result.attempted, result.delivered, result.failed), (1, 1, 0))
         self.assertIsNotNone(self.outbox.state(event().detection_id).evidence_delivered_at)
         request = urlopen.call_args.args[0]
@@ -92,6 +97,7 @@ class EvidenceDeliveryTests(unittest.TestCase):
         self.assertTrue(request.full_url.endswith("/api/evidence/event.jpg"))
         self.assertIn(self.jpeg, request.data)
         self.assertEqual(len(request.headers["X-evidence-sha256"]), 64)
+        self.assertEqual(request.headers["Authorization"], f"Bearer {token}")
 
     @patch("urllib.request.urlopen")
     def test_missing_evidence_file_is_quarantined_permanently(self, urlopen):

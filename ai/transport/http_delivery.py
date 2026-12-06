@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import urllib.error
@@ -38,6 +39,13 @@ class PermanentEvidenceError(ValueError):
     """Local evidence cannot become uploadable through a network retry."""
 
 
+def _request_headers(**headers: str) -> dict[str, str]:
+    token = os.environ.get("BACKEND_INGEST_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def deliver_pending(
     outbox: Outbox,
     backend_url: str,
@@ -52,7 +60,7 @@ def deliver_pending(
         request = urllib.request.Request(
             backend_url,
             data=item.payload.encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=_request_headers(**{"Content-Type": "application/json"}),
             method="POST",
         )
         try:
@@ -133,11 +141,11 @@ def deliver_evidence_pending(
             request = urllib.request.Request(
                 _evidence_url(backend_url, filename),
                 data=body,
-                headers={
+                headers=_request_headers(**{
                     "Content-Type": f"multipart/form-data; boundary={boundary}",
                     "Content-Length": str(len(body)),
                     "X-Evidence-SHA256": hashlib.sha256(content).hexdigest(),
-                },
+                }),
                 method="PUT",
             )
             with urllib.request.urlopen(request, timeout=timeout) as response:

@@ -4,10 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import os
 import urllib.error
 import urllib.request
 
 from .outbox import TelemetryOutbox
+
+
+def _request_headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    token = os.environ.get("BACKEND_INGEST_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 @dataclass(frozen=True)
@@ -41,7 +50,7 @@ def deliver_telemetry_pending(
         request = urllib.request.Request(
             endpoint,
             data=item.payload.encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=_request_headers(),
             method="POST",
         )
         try:

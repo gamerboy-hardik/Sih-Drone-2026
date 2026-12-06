@@ -3,34 +3,35 @@ const VEHICLE_MODES = new Set(["px4_sitl", "px4_hardware"]);
 const NETWORK_MODES = new Set(["normal", "field"]);
 const SITL_TELEMETRY_ADDRESS = "udpin://0.0.0.0:14550";
 const SITL_MISSION_ADDRESS = "udpin://0.0.0.0:14540";
+const BACKEND_DETECTIONS_URL = `http://${process.env.HOST ?? "192.168.1.5"}:3010/api/detections`;
 
 const DEFAULT_CONFIG = Object.freeze({
   network: {
     mode: "normal",
   },
   camera: {
-    mode: "none",
+    mode: "network",
     device: "/dev/video0",
-    url: "http://127.0.0.1:8080/video",
+    url: "http://10.39.8.132:8080/shot.jpg",
   },
   vehicle: {
     mode: "px4_sitl",
     system_address: "udpin://0.0.0.0:14540",
   },
   pi: {
-    base_url: "http://192.168.1.50:8765",
-    backend_url: "http://192.168.1.9:3000/api/detections",
+    base_url: process.env.DISASTER_PI_AGENT_URL ?? "http://10.39.8.197:8765",
+    backend_url: BACKEND_DETECTIONS_URL,
   },
   sitl: {
     distribution: "Ubuntu-24.04",
     px4_path: "/home/paltr/PX4-Autopilot",
-    project_path: "/mnt/c/Users/paltr/OneDrive/Dokumen/New project/Disaster",
+    project_path: "/mnt/c/Users/paltr/Documents/Codex/2026-11-29/okay/work/Sih-Drone-2026-main/Sih-Drone-2026-main",
     telemetry_address: SITL_TELEMETRY_ADDRESS,
     mission_address: SITL_MISSION_ADDRESS,
-    backend_url: "http://127.0.0.1:3000/api/detections",
+    backend_url: BACKEND_DETECTIONS_URL,
     headless: true,
   },
-  dashboard_url: "http://127.0.0.1:3001",
+  dashboard_url: "http://127.0.0.1:3011",
 });
 
 function cloneDefaults() { return structuredClone(DEFAULT_CONFIG); }

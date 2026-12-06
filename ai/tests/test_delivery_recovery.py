@@ -23,7 +23,7 @@ class Response:
 
 class DeliveryRecoveryTests(unittest.TestCase):
     def test_normal_and_field_endpoints_offline_ack_loss_and_deduplication(self):
-        for host in ("192.0.2.9", "10.10.10.1"):
+        for host in ("192.168.1.9", "10.10.10.1"):
             with self.subTest(host=host), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 image = root / "event.jpg"
@@ -148,8 +148,7 @@ class DeliveryRecoveryTests(unittest.TestCase):
         from ai.agent.server import create_handler
         from unittest.mock import Mock
         manager = Mock()
-        token = "synthetic-test-" + ("x" * 32)
-        handler_class = create_handler(manager, token)
+        handler_class = create_handler(manager, "synthetic-test-token-abcdefghijklmnopqrstuvwxyz")
         handler = object.__new__(handler_class)
         handler._send = Mock()
         handler.path = "/v1/health"
@@ -159,7 +158,7 @@ class DeliveryRecoveryTests(unittest.TestCase):
         manager.status.assert_not_called()
         handler.do_POST()
         manager.start.assert_not_called()
-        handler.headers = {"Authorization": "Bearer " + token}
+        handler.headers = {"Authorization": "Bearer synthetic-test-token-abcdefghijklmnopqrstuvwxyz"}
         handler.do_GET()
         manager.status.assert_called_once()
         self.assertEqual(handler._send.call_args.args[0], 200)
@@ -209,3 +208,138 @@ class DeliveryRecoveryTests(unittest.TestCase):
             with delivery_worker_lock(outbox.path):
                 self.assertFalse(worker.run(stop))
             stop.is_set.assert_not_called()
+
+    def test_unattended_background_worker_recovers_after_simulated_backend_outage(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        import time
+
+        received_metadata = []
+        received_evidence = []
+        server_healthy = False
+        server_lock = threading.Lock()
+
+        class MockBackendHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                with server_lock:
+                    healthy = server_healthy
+                if not healthy:
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error": "service_unavailable"}')
+                    return
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length)
+                received_metadata.append(json.loads(body.decode("utf-8")))
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status": "created"}')
+
+            def do_PUT(self):
+                with server_lock:
+                    healthy = server_healthy
+                if not healthy:
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error": "service_unavailable"}')
+                    return
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length)
+                received_evidence.append((self.path, body, self.headers.get("X-Evidence-SHA256")))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status": "ok"}')
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MockBackendHandler)
+        server_port = server.server_port
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                outbox_path = root / "unattended_outbox.sqlite3"
+                outbox = Outbox(outbox_path)
+                image_path = root / "unattended_evidence.jpg"
+                image_bytes = b"\xff\xd8fixture-evidence-payload\xff\xd9"
+                image_path.write_bytes(image_bytes)
+
+                backend_url = f"http://127.0.0.1:{server_port}/api/detections"
+                event = {
+                    "detection_id": "unattended-auto-test-1",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "evidence_image": image_path.name,
+                }
+                # 1. Enqueue event into isolated SQLite outbox
+                self.assertTrue(outbox.enqueue(event, image_path))
+                self.assertFalse(outbox.enqueue(event, image_path))
+
+                # 2. Worker configured with interval=1 for fast autonomous looping
+                worker = DeliveryWorker(outbox, backend_url, interval=1)
+                stop_event = threading.Event()
+                worker_thread = threading.Thread(target=worker.run, args=(stop_event,), daemon=True)
+
+                # 3. Start autonomous background loop while server is FAILING (503)
+                worker_thread.start()
+
+                # 4. Wait until the worker attempts delivery and encounters 503
+                deadline = time.time() + 5.0
+                initial_failure_observed = False
+                while time.time() < deadline:
+                    st = outbox.state("unattended-auto-test-1")
+                    if st and st.attempts >= 1:
+                        initial_failure_observed = True
+                        break
+                    time.sleep(0.05)
+
+                self.assertTrue(initial_failure_observed, "Worker must attempt delivery and record initial failure")
+                st = outbox.state("unattended-auto-test-1")
+                self.assertIsNone(st.delivered_at, "Must not be delivered during 503 outage")
+                self.assertEqual(st.evidence_status, "pending")
+                self.assertIsNone(st.evidence_delivered_at)
+                self.assertIn("503", str(st.last_error))
+                self.assertEqual(len(received_metadata), 0, "No successful metadata received during outage")
+                self.assertEqual(len(received_evidence), 0, "No evidence sent before metadata delivery")
+
+                # 5. Restore backend to healthy WITHOUT calling any manual sender!
+                with server_lock:
+                    server_healthy = True
+
+                # 6. Wait for the background worker loop to autonomously retry and drain the queue
+                recovery_deadline = time.time() + 10.0
+                drained = False
+                while time.time() < recovery_deadline:
+                    st = outbox.state("unattended-auto-test-1")
+                    if st and st.delivered_at is not None and st.evidence_delivered_at is not None:
+                        drained = True
+                        break
+                    time.sleep(0.1)
+
+                self.assertTrue(drained, "Background worker must autonomously drain metadata and evidence upon recovery")
+
+                # 7. Stop worker loop
+                stop_event.set()
+                worker_thread.join(timeout=3.0)
+
+                # 8. Assert complete delivery, zero pending, zero quarantined
+                final_state = outbox.state("unattended-auto-test-1")
+                self.assertIsNotNone(final_state.delivered_at)
+                self.assertIsNotNone(final_state.evidence_delivered_at)
+                self.assertEqual(final_state.evidence_status, "delivered")
+                self.assertEqual(outbox.pending(), [])
+                self.assertEqual(outbox.pending_evidence(), [])
+                self.assertEqual(len(received_metadata), 1)
+                self.assertEqual(received_metadata[0]["detection_id"], "unattended-auto-test-1")
+                self.assertEqual(len(received_evidence), 1)
+                self.assertIn("unattended_evidence.jpg", received_evidence[0][0])
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=2.0)

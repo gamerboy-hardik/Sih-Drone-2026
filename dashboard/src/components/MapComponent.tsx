@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import L from 'leaflet';
 import { Circle, MapContainer, Marker, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap } from 'react-leaflet';
@@ -35,6 +35,34 @@ const DEMO_EXCLUSION_BOUNDS: [[number, number], [number, number]] = [
   [19.04055, 73.01725],
   [19.04355, 73.02025],
 ];
+const DEMO_REPLAY_DURATION_MS = 36_000;
+const DEMO_REPLAY_PHASES = [
+  { start: 0, label: 'Launch from coordination point' },
+  { start: 0.14, label: 'Surveying the affected sector' },
+  { start: 0.42, label: 'Routing around mapped hazards' },
+  { start: 0.68, label: 'Reporting a simulated survivor location' },
+  { start: 0.88, label: 'Returning to base · RTL' },
+];
+const MISSION_LOCALITY_LIMIT_M = 5_000;
+type MapFocus = 'flight' | 'mission' | 'detections' | 'presentation';
+
+function pointAlongRoute(progress: number): [number, number] {
+  const routeProgress = Math.min(1, Math.max(0, progress)) * (DEMO_ROUTE.length - 1);
+  const segment = Math.min(Math.floor(routeProgress), DEMO_ROUTE.length - 2);
+  const fraction = Math.min(1, routeProgress - segment);
+  const start = DEMO_ROUTE[segment];
+  const end = DEMO_ROUTE[segment + 1];
+  return [
+    start[0] + (end[0] - start[0]) * fraction,
+    start[1] + (end[1] - start[1]) * fraction,
+  ];
+}
+
+function routeTrail(progress: number): [number, number][] {
+  const routeProgress = Math.min(1, Math.max(0, progress)) * (DEMO_ROUTE.length - 1);
+  const segment = Math.min(Math.floor(routeProgress), DEMO_ROUTE.length - 2);
+  return [...DEMO_ROUTE.slice(0, segment + 1), pointAlongRoute(progress)];
+}
 
 function hasValidCoordinate(latitude: number | null, longitude: number | null): boolean {
   return latitude !== null && longitude !== null
@@ -50,20 +78,45 @@ function isFreshTelemetry(telemetry: VehicleTelemetryRecord): boolean {
   return age >= -5_000 && age <= TELEMETRY_MAX_AGE_MS;
 }
 
-function ViewportController({ positions }: { positions: [number, number][] }) {
+function distanceMeters(from: [number, number], to: [number, number]): number {
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const latitudeDelta = radians(to[0] - from[0]);
+  const longitudeDelta = radians(to[1] - from[1]);
+  const fromLatitude = radians(from[0]);
+  const toLatitude = radians(to[0]);
+  const haversine = Math.sin(latitudeDelta / 2) ** 2
+    + Math.cos(fromLatitude) * Math.cos(toLatitude) * Math.sin(longitudeDelta / 2) ** 2;
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+}
+
+function ViewportController({
+  positions, viewKey, followPosition,
+}: { positions: [number, number][]; viewKey: string; followPosition: [number, number] | null }) {
   const map = useMap();
-  const coordinateKey = positions.map(([latitude, longitude]) => `${latitude},${longitude}`).join('|');
+  const latestPositions = useRef(positions);
+  useEffect(() => {
+    latestPositions.current = positions;
+  }, [positions]);
 
   useEffect(() => {
     map.invalidateSize();
-    if (positions.length === 0) {
+    const points = latestPositions.current;
+    if (points.length === 0) {
       map.setView(FALLBACK_CENTER, 13);
-    } else if (positions.length === 1) {
-      map.setView(positions[0], 15);
+    } else if (points.length === 1) {
+      map.setView(points[0], 15);
     } else {
-      map.fitBounds(L.latLngBounds(positions), { padding: [48, 48], maxZoom: 15 });
+      map.fitBounds(L.latLngBounds(points), { padding: [64, 64], maxZoom: 15 });
     }
-  }, [coordinateKey, map, positions]);
+  }, [map, viewKey]);
+
+  const followLatitude = followPosition?.[0];
+  const followLongitude = followPosition?.[1];
+  useEffect(() => {
+    if (followLatitude !== undefined && followLongitude !== undefined) {
+      map.panTo([followLatitude, followLongitude], { animate: true, duration: 0.45 });
+    }
+  }, [followLatitude, followLongitude, map]);
 
   return null;
 }
@@ -75,7 +128,13 @@ interface MapComponentProps {
 }
 
 export default function MapComponent({ detections, latestTelemetry, mission }: MapComponentProps) {
-  const [tilesReady, setTilesReady] = useState(false);
+  const [tileStatus, setTileStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const [mapFocus, setMapFocus] = useState<MapFocus>('flight');
+  const [followAircraft, setFollowAircraft] = useState(true);
+  const [demoPlaying, setDemoPlaying] = useState(false);
+  const [demoProgress, setDemoProgress] = useState(0);
+  const demoProgressRef = useRef(demoProgress);
+  useEffect(() => { demoProgressRef.current = demoProgress; }, [demoProgress]);
   const validDetections = useMemo(
     () => detections.filter((detection) => hasValidCoordinate(detection.latitude, detection.longitude)),
     [detections],
@@ -92,15 +151,46 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
       .map((waypoint) => [waypoint.latitude, waypoint.longitude]) ?? [],
     [mission],
   );
-  const positions = useMemo<[number, number][]>(() => {
-    const points = validDetections.map<[number, number]>((detection) => [detection.latitude!, detection.longitude!]);
-    if (aircraftVisible && latestTelemetry) points.push([latestTelemetry.latitude!, latestTelemetry.longitude!]);
-    points.push(...missionPositions);
-    return points;
-  }, [aircraftVisible, latestTelemetry, missionPositions, validDetections]);
-
-  const viewportPositions = positions.length > 0 ? positions : [FALLBACK_CENTER];
-  const initialCenter = viewportPositions[0];
+  const presentationPositions = useMemo<[number, number][]>(
+    () => [...DEMO_ROUTE, ...DEMO_HAZARDS.map((hazard) => hazard.position), ...DEMO_SURVIVORS.map((survivor) => survivor.position)],
+    [],
+  );
+  const aircraftPosition: [number, number] | null = aircraftVisible && latestTelemetry
+    ? [latestTelemetry.latitude!, latestTelemetry.longitude!]
+    : null;
+  const missionStartDistance = aircraftPosition && missionPositions.length > 0
+    ? distanceMeters(aircraftPosition, missionPositions[0])
+    : null;
+  const missionIsRemote = missionStartDistance !== null && missionStartDistance > MISSION_LOCALITY_LIMIT_M;
+  const detectionPositions = useMemo<[number, number][]>(
+    () => validDetections.map((detection) => [detection.latitude!, detection.longitude!]),
+    [validDetections],
+  );
+  const viewportPositions = mapFocus === 'flight'
+    ? (aircraftPosition ? [aircraftPosition] : [])
+    : mapFocus === 'mission'
+      ? (missionPositions.length ? [...missionPositions, ...(!missionIsRemote && aircraftPosition ? [aircraftPosition] : [])] : [])
+      : mapFocus === 'detections'
+        ? detectionPositions
+        : presentationPositions;
+  const viewKey = mapFocus === 'flight'
+    ? 'flight'
+    : `${mapFocus}:${viewportPositions.map(([latitude, longitude]) => `${latitude.toFixed(6)},${longitude.toFixed(6)}`).join('|')}`;
+  const followPosition = mapFocus === 'flight' && followAircraft ? aircraftPosition : null;
+  const showingDemo = mapFocus === 'presentation';
+  const showingMission = mapFocus === 'mission';
+  const showingDetections = mapFocus === 'detections';
+  const showingAircraft = mapFocus === 'flight' || (showingMission && !missionIsRemote);
+  const initialCenter = mapFocus === 'flight'
+    ? (aircraftPosition ?? FALLBACK_CENTER)
+    : mapFocus === 'mission'
+      ? (missionPositions[0] ?? FALLBACK_CENTER)
+      : mapFocus === 'detections'
+        ? (detectionPositions[0] ?? FALLBACK_CENTER)
+        : DEMO_HQ;
+  const demoAircraftPosition = useMemo(() => pointAlongRoute(demoProgress), [demoProgress]);
+  const demoTrail = useMemo(() => routeTrail(demoProgress), [demoProgress]);
+  const activeDemoPhase = [...DEMO_REPLAY_PHASES].reverse().find((phase) => demoProgress >= phase.start)?.label ?? DEMO_REPLAY_PHASES[0].label;
   const aircraftLabel = latestTelemetry?.vehicle_source === 'px4_sitl'
     ? 'SIMULATION · PX4 SITL'
     : latestTelemetry?.vehicle_source === 'px4_hardware'
@@ -122,6 +212,23 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
     iconAnchor: [23, 24],
     popupAnchor: [0, -22],
   }), []);
+  const presentationDroneIcon = useMemo(() => L.divIcon({
+    className: styles.presentationDroneMarker,
+    html: '<span>DEMO</span>',
+    iconSize: [48, 48],
+    iconAnchor: [24, 24],
+  }), []);
+
+  useEffect(() => {
+    if (!demoPlaying) return;
+    const timer = window.setInterval(() => {
+      const progress = Math.min(1, demoProgressRef.current + 250 / DEMO_REPLAY_DURATION_MS);
+      demoProgressRef.current = progress;
+      setDemoProgress(progress);
+      if (progress >= 1) setDemoPlaying(false);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [demoPlaying]);
 
   let telemetryStatus = 'No vehicle telemetry received';
   if (latestTelemetry && !latestTelemetry.connected) telemetryStatus = 'Vehicle link disconnected';
@@ -129,18 +236,58 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
   else if (latestTelemetry?.connected && !aircraftVisible) telemetryStatus = 'Vehicle position unavailable';
 
   useEffect(() => {
-    const fallback = window.setTimeout(() => setTilesReady(true), 4500);
+    if (tileStatus !== 'loading') return;
+    const fallback = window.setTimeout(() => setTileStatus('unavailable'), 12_000);
     return () => window.clearTimeout(fallback);
-  }, []);
+  }, [tileStatus]);
 
   return (
     <div className={styles.mapShell}>
-      {!tilesReady && (
+      {tileStatus === 'loading' && (
         <div className={styles.mapLoader} role="status">
           <span className={styles.mapLoaderDrone} aria-hidden="true">◆</span>
           <div><strong>Preparing tactical map</strong><small>Acquiring map tiles and operational layers</small></div>
         </div>
       )}
+      {tileStatus === 'unavailable' && (
+        <div className={styles.tileWarning} role="status">
+          <strong>Map imagery unavailable</strong>
+          <span>Check the internet connection. Coordinates and selected overlays remain available on the plain map.</span>
+        </div>
+      )}
+      <div className={styles.mapFocusPanel} role="group" aria-label="Choose map focus">
+        <span>MAP FOCUS</span>
+        <div className={styles.mapFocusButtons}>
+          {([
+            ['flight', 'Live flight'],
+            ['mission', 'Mission route'],
+            ['detections', 'Detections'],
+            ['presentation', 'Response demo'],
+          ] as const).map(([focus, label]) => (
+            <button key={focus} type="button" aria-pressed={mapFocus === focus} onClick={() => { setMapFocus(focus); if (focus !== 'presentation') setDemoPlaying(false); }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {mapFocus === 'flight' && (
+          <button className={styles.followToggle} type="button" aria-pressed={followAircraft} onClick={() => setFollowAircraft((value) => !value)}>
+            {followAircraft ? 'Following aircraft · click to pause' : 'Follow aircraft'}
+          </button>
+        )}
+        {mapFocus === 'mission' && (
+          <div className={styles.focusContext}>
+            <strong>{mission?.name ?? 'No mission route available'}</strong>
+            <span>{mission ? `${missionPositions.length} waypoints · ${mission.status} · RTL` : 'Create a SITL mission to display its route.'}</span>
+          </div>
+        )}
+        {mapFocus === 'detections' && <div className={styles.focusContext}><strong>{validDetections.length} mapped records</strong><span>Stored event coordinates · not a live survivor track</span></div>}
+        {mapFocus === 'presentation' && <div className={styles.focusContext}><strong>Presentation sector · Maharashtra scenario</strong><span>Illustrative markers and route only · isolated from live data</span></div>}
+        {mapFocus === 'mission' && missionIsRemote && missionStartDistance !== null && (
+          <div className={styles.missionDistanceWarning} role="alert">
+            Route start is {missionStartDistance >= 1_000 ? `${(missionStartDistance / 1_000).toFixed(0)} km` : `${Math.round(missionStartDistance)} m`} from the current aircraft. Check that the SITL home and waypoints share a local area before queueing flight.
+          </div>
+        )}
+      </div>
       <div className={`${styles.aircraftReadout} ${aircraftVisible && latestTelemetry?.vehicle_source === 'px4_sitl' ? styles.simReadout : ''}`}>
         <span className={styles.readoutEyebrow}>Aircraft position</span>
         {aircraftVisible && latestTelemetry ? (
@@ -152,35 +299,44 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
           <strong className={styles.unavailable}>{telemetryStatus}</strong>
         )}
       </div>
-      {mission && missionPositions.length > 0 && (
-        <div className={styles.missionReadout}>
-          <span>SIMULATION MISSION PATH</span>
-          <strong>{mission.name}</strong>
-          <small>{missionPositions.length} aircraft waypoints · {mission.status} · RTL</small>
-        </div>
-      )}
-      <div className={styles.demoReadout}>
+      {showingDemo && <div className={styles.demoReadout}>
         <span>RAKSHA PRESENTATION OVERLAY</span>
-        <strong>Shortest rescue path + disaster detections</strong>
-        <small>Illustration only · live data remains separately identified</small>
-      </div>
+        <strong>Illustrative rescue-response scenario</strong>
+        <small>{demoPlaying ? activeDemoPhase : demoProgress >= 1 ? 'Replay complete · return-to-launch shown' : 'Illustrative route · no flight command is sent'}</small>
+        <div className={styles.demoProgressTrack} role="progressbar" aria-label="Presentation replay progress" aria-valuenow={Math.round(demoProgress * 100)} aria-valuemin={0} aria-valuemax={100}>
+          <span style={{ width: `${demoProgress * 100}%` }} />
+        </div>
+        <div className={styles.demoControls}>
+          <button
+            type="button"
+            onClick={() => {
+              setMapFocus('presentation');
+              if (demoProgress >= 1) setDemoProgress(0);
+              setDemoPlaying((playing) => !playing || demoProgress >= 1);
+            }}
+          >
+            {demoPlaying ? 'Pause replay' : demoProgress >= 1 ? 'Replay scenario' : 'Start map replay'}
+          </button>
+          <button type="button" onClick={() => { setDemoPlaying(false); setDemoProgress(0); }} aria-label="Reset presentation replay">Reset</button>
+        </div>
+      </div>}
 
       <MapContainer center={initialCenter} zoom={15} className={styles.map}>
-        <ViewportController positions={viewportPositions} />
+        <ViewportController positions={viewportPositions} viewKey={viewKey} followPosition={followPosition} />
         <TileLayer
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-          eventHandlers={{ load: () => setTilesReady(true) }}
+          eventHandlers={{ load: () => setTileStatus('ready'), tileerror: () => setTileStatus((status) => status === 'ready' ? 'ready' : status) }}
         />
 
-        <Rectangle
+        {showingDemo && <Rectangle
           bounds={DEMO_EXCLUSION_BOUNDS}
           pathOptions={{ color: '#d97706', weight: 1, dashArray: '3 4', fillColor: '#d97706', fillOpacity: 0.06 }}
         >
           <Tooltip>Presentation hazard exclusion buffer</Tooltip>
-        </Rectangle>
+        </Rectangle>}
 
-        {DEMO_HAZARDS.map((hazard) => (
+        {showingDemo && DEMO_HAZARDS.map((hazard) => (
           <Circle
             key={hazard.id}
             center={hazard.position}
@@ -191,23 +347,38 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
           </Circle>
         ))}
 
-        <Polyline positions={DEMO_ROUTE} pathOptions={{ color: '#ffffff', weight: 8, opacity: 0.9, interactive: false }} />
-        <Polyline positions={DEMO_ROUTE} pathOptions={{ color: '#15803d', weight: 4, opacity: 1, dashArray: '10 6' }}>
-          <Tooltip>Simulated hazard-avoiding shortest corridor · access unverified</Tooltip>
-        </Polyline>
+        {showingDemo && <Polyline positions={DEMO_ROUTE} pathOptions={{ color: '#ffffff', weight: 8, opacity: 0.9, interactive: false }} />}
+        {showingDemo && <Polyline positions={DEMO_ROUTE} pathOptions={{ color: '#15803d', weight: 4, opacity: 1, dashArray: '10 6' }}>
+          <Tooltip>Illustrative hazard-aware route · not calculated or safety-validated</Tooltip>
+        </Polyline>}
+        {showingDemo && demoProgress > 0 && <Polyline positions={demoTrail} pathOptions={{ color: '#ffffff', weight: 9, opacity: 0.95, interactive: false }} />}
+        {showingDemo && demoProgress > 0 && <Polyline positions={demoTrail} pathOptions={{ color: '#2563eb', weight: 5, opacity: 1, dashArray: '5 5' }} />}
+        {showingDemo && (demoPlaying || demoProgress > 0) && (
+          <Marker position={demoAircraftPosition} icon={presentationDroneIcon} zIndexOffset={900}>
+            <Tooltip direction="top" offset={[0, -22]} permanent>DEMO DRONE · PRESENTATION ONLY</Tooltip>
+            <Popup>
+              <div className={styles.popupContent}>
+                <div className={styles.demoLabel}>PRESENTATION REPLAY · NOT A LIVE AIRCRAFT</div>
+                <strong>{activeDemoPhase}</strong>
+                <div>Illustrative route progress: {Math.round(demoProgress * 100)}%</div>
+                <div className={styles.positionNotice}>This animation does not control PX4 or a physical drone.</div>
+              </div>
+            </Popup>
+          </Marker>
+        )}
 
-        <Marker position={DEMO_HQ} icon={demoHqIcon}>
+        {showingDemo && <Marker position={DEMO_HQ} icon={demoHqIcon}>
           <Popup>
             <div className={styles.popupContent}>
               <div className={styles.demoLabel}>PRESENTATION · PROPOSED HQ</div>
               <strong>Rescue coordination point</strong>
-              <div>Start of the illustrated shortest safe path.</div>
+              <div>Start of the illustrative response route.</div>
               <div className={styles.positionNotice}>Demo planning marker—not live telemetry.</div>
             </div>
           </Popup>
-        </Marker>
+        </Marker>}
 
-        {DEMO_HAZARDS.map((hazard) => (
+        {showingDemo && DEMO_HAZARDS.map((hazard) => (
           <Marker
             key={`${hazard.id}-marker`}
             position={hazard.position}
@@ -229,7 +400,7 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
           </Marker>
         ))}
 
-        {DEMO_SURVIVORS.map((survivor) => (
+        {showingDemo && DEMO_SURVIVORS.map((survivor) => (
           <Marker
             key={survivor.id}
             position={survivor.position}
@@ -251,10 +422,10 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
           </Marker>
         ))}
 
-        {missionPositions.length > 1 && (
+        {showingMission && missionPositions.length > 1 && (
           <Polyline positions={missionPositions} pathOptions={{ color: '#22d3ee', weight: 4, opacity: 0.9, dashArray: '8 7' }} />
         )}
-        {mission && missionPositions.map((position, index) => (
+        {showingMission && mission && missionPositions.map((position, index) => (
           <Marker
             key={`${mission.id}:${index}`}
             position={position}
@@ -272,7 +443,7 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
           </Marker>
         ))}
 
-        {aircraftVisible && latestTelemetry && (
+        {showingAircraft && aircraftVisible && latestTelemetry && (
           <Marker
             position={[latestTelemetry.latitude!, latestTelemetry.longitude!]}
             icon={aircraftIcon}
@@ -294,7 +465,7 @@ export default function MapComponent({ detections, latestTelemetry, mission }: M
           </Marker>
         )}
 
-        {validDetections.map((detection) => (
+        {showingDetections && validDetections.map((detection) => (
           <Marker
             key={detection.detection_id}
             position={[detection.latitude!, detection.longitude!]}

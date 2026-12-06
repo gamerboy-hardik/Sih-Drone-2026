@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -70,12 +71,21 @@ class PiAgentTests(unittest.TestCase):
         self.assertEqual(detector.name, "ai_detector")
         self.assertEqual(detector.env["DISASTER_HEADLESS"], "1")
 
+    def test_backend_ingestion_token_is_propagated_only_to_pi_producers(self):
+        token = "ingestion-token-for-test-only-1234567890"
+        with patch.dict(os.environ, {"BACKEND_INGEST_TOKEN": token}, clear=False):
+            specs = build_process_specs(validate_start_request(request(camera_mode="network")), Path("/project"), python="python")
+        self.assertEqual({spec.name for spec in specs}, {"ai_detector", "evidence_pipeline"})
+        self.assertTrue(all(spec.env.get("BACKEND_INGEST_TOKEN") == token for spec in specs))
+
     def test_no_camera_sitl_starts_no_pi_processes(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = PiServiceManager(Path(directory), popen=lambda *_args, **_kwargs: self.fail("must not start"))
             state = manager.start(request())
             self.assertEqual(state["services"]["ai_detector"]["state"], "waiting")
             self.assertFalse(manager.processes)
+            stopped = manager.stop()
+            self.assertEqual(stopped["services"]["ai_detector"]["state"], "stopped")
 
     def test_reconcile_is_fixed_authenticated_state_read_without_process_actions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -126,15 +136,18 @@ class PiAgentTests(unittest.TestCase):
         cv2 = FakeCv2()
         requests = []
 
-        def opener(url, timeout):
-            requests.append((url, timeout))
+        def opener(request, timeout):
+            requests.append((request, timeout))
             return Response()
 
         capture = open_capture(cv2, "http://phone:8080/shot.jpg", opener=opener)
         self.assertIsInstance(capture, SnapshotCapture)
         self.assertTrue(capture.isOpened())
         self.assertEqual(capture.read(), (True, "frame"))
-        self.assertEqual(requests, [("http://phone:8080/shot.jpg", 5.0)])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0][0].full_url, "http://phone:8080/shot.jpg")
+        self.assertEqual(requests[0][1], 5.0)
+        self.assertEqual(requests[0][0].get_header("Connection"), "close")
         self.assertEqual(cv2.calls, [])
         self.assertEqual(cv2.decoded, (b"\xff\xd8jpeg-bytes\xff\xd9", cv2.IMREAD_COLOR))
         capture.release()

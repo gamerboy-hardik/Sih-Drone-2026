@@ -28,6 +28,7 @@ async function main() {
     rootDir,
     repositoryHealth: () => repository.health(),
     latestTelemetry: () => repository.getLatestTelemetry(),
+    latestDetection: async () => (await repository.list(1))[0] ?? null,
   }).initialize();
   const server = createApp({
     detectionRepository: repository,

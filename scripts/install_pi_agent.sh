@@ -29,14 +29,17 @@ fi
 
 TOKEN_LINE="$(grep -E '^PI_AGENT_TOKEN=[A-Za-z0-9_-]{32,}$' "$CREDENTIAL_FILE" || true)"
 TOKEN_COUNT="$(grep -Ec '^PI_AGENT_TOKEN=' "$CREDENTIAL_FILE" || true)"
-if [[ -z "$TOKEN_LINE" || "$TOKEN_COUNT" -ne 1 ]]; then
-  echo "Credential file must contain exactly one valid PI_AGENT_TOKEN line." >&2
+BACKEND_TOKEN_LINE="$(grep -E '^BACKEND_INGEST_TOKEN=[A-Za-z0-9_-]{32,}$' "$CREDENTIAL_FILE" || true)"
+BACKEND_TOKEN_COUNT="$(grep -Ec '^BACKEND_INGEST_TOKEN=' "$CREDENTIAL_FILE" || true)"
+if [[ -z "$TOKEN_LINE" || "$TOKEN_COUNT" -ne 1 || -z "$BACKEND_TOKEN_LINE" || "$BACKEND_TOKEN_COUNT" -ne 1 ]]; then
+  echo "Credential file must contain exactly one valid Pi-agent token and one valid backend-ingestion token." >&2
   exit 1
 fi
 
 install -d -m 700 -o root -g root "$SECRET_DIRECTORY"
 {
   printf '%s\n' "$TOKEN_LINE"
+  printf '%s\n' "$BACKEND_TOKEN_LINE"
   printf '%s\n' 'PI_AGENT_HOST=0.0.0.0'
   printf '%s\n' 'PI_AGENT_PORT=8765'
 } > "$SECRET_TARGET"
