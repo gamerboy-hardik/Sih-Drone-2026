@@ -12,6 +12,8 @@ Create three services in one Railway environment:
 
 The backend listens on Railway's injected `PORT`, runs the numbered SQL migrations at startup, and exposes `/api/health` as its health endpoint. The dashboard listens on the injected `PORT`.
 
+`DEPLOYMENT_MODE=cloud` is set in the Railway backend image. In this mode status reports edge services as local-only and rejects launcher start/stop/configuration requests. Railway is not a host for WSL, the Pi camera, or PX4 SITL. Mission drafts and stored records remain available on the web; mission execution requires the local ground-station runtime.
+
 ## Data and access boundary
 
 The upload endpoint accepts detection JSON and JPEG evidence only when the request includes the configured bearer token. Do not set the Raspberry Pi's backend URL to Railway until its `BACKEND_INGEST_TOKEN` matches the Railway value and the operator approves cloud transfer of camera evidence. Existing Windows/Pi evidence is not included in Railway deploy archives. The dashboard's read APIs are public; do not upload personal or sensitive evidence until dashboard access control is enabled.

@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Camera, Cpu, Eye, Zap } from 'lucide-react';
-import { fetchDetections, fetchLauncherStatus, fetchMissions, fetchTelemetry, getEvidenceUrl } from '../../lib/api';
+import { fetchDetections, fetchLauncherStatus, fetchMissions, fetchTelemetry, getEvidenceUrl, IS_CLOUD_DEPLOYMENT } from '../../lib/api';
 import AutoRefresh from '../../components/AutoRefresh';
 
 export default async function LiveOperationsPage() {
@@ -26,6 +26,7 @@ export default async function LiveOperationsPage() {
   return (
     <div className="p-4 space-y-4 max-w-[1700px] mx-auto text-foreground">
       <AutoRefresh intervalMs={4000} />
+      {IS_CLOUD_DEPLOYMENT && <div role="status" className="p-3 rounded border border-amber-300 bg-amber-50 text-amber-900 text-sm"><strong>Edge video is local.</strong> This cloud page can show evidence after an edge-to-cloud connection is configured. It cannot directly open private Pi or phone-camera IPs.</div>}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-panel border border-line p-3 rounded font-mono text-xs">
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2"><span className={'w-2 h-2 rounded-full ' + (cameraState === 'running' ? 'bg-green-500' : 'bg-slate-400')} /><h1 className="text-xs font-bold uppercase tracking-wider">Vision and evidence review</h1></div>

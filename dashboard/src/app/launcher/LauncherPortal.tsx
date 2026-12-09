@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  fetchLauncherStatus, LauncherConfig, LauncherStatus, runLauncherAction, saveLauncherConfig,
+  fetchLauncherStatus, IS_CLOUD_DEPLOYMENT, LauncherConfig, LauncherStatus, runLauncherAction, saveLauncherConfig,
 } from '@/lib/api';
 import { formatUtcTime } from '@/lib/format';
 import styles from './launcher.module.css';
@@ -73,6 +73,25 @@ export default function LauncherPortal() {
   const fieldMode = config.network.mode === 'field';
   const laptopMode = config.camera.mode === 'laptop_network';
   const network = status?.network;
+
+  if (IS_CLOUD_DEPLOYMENT) {
+    return (
+      <main className={styles.shell}>
+        <header className={styles.header}><div><p className={styles.eyebrow}>RAILWAY / CLOUD CONTROL PLANE</p><h1>Cloud services</h1><p>Dashboard, API, and PostgreSQL/PostGIS run here. Camera detection and PX4 SITL stay on the local Pi and ground station.</p></div></header>
+        <section className={styles.presentation} role="status"><strong>EDGE CONTROL IS LOCAL</strong><span>This web deployment cannot reach private hotspot addresses or start software on your PC/Pi. Use the local dashboard at http://127.0.0.1:3011 for edge controls. Mission drafts and stored records remain available on the web.</span></section>
+        {error && <div className={styles.alert} role="alert">{error}</div>}
+        <section className={styles.panel} aria-label="Cloud service health">
+          <div className={styles.panelTitle}><span>01</span><h2>Cloud and edge status</h2><button type="button" onClick={() => void refresh()}>Refresh</button></div>
+          {!status ? <p>Loading service health…</p> : <div className={styles.serviceList}>{status.services.map((service) => (
+            <article className={styles.service} key={service.name}>
+              <i className={`${styles.dot} ${styles[service.state]}`} /><div><strong>{serviceLabels[service.name] ?? service.name}</strong><p>{service.message}</p></div>
+              <b className={styles.badge}>{service.state}</b>
+            </article>
+          ))}</div>}
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className={styles.shell}>

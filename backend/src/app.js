@@ -75,14 +75,21 @@ function createApp({
     });
     app.get("/api/launcher/config", (_request, response) => response.json(systemOrchestrator.snapshot().config));
     app.put("/api/launcher/config", requireLauncherAuthorization, async (request, response, next) => {
+      if (process.env.DEPLOYMENT_MODE === "cloud") return response.status(409).json({ error: "edge_runtime_is_local" });
       try {
         const result = await systemOrchestrator.saveConfig(request.body);
         return result.success ? response.json(result.data) : response.status(400).json({ error: "validation_failed", details: result.errors });
       } catch (error) { return next(error); }
     });
-    app.post("/api/launcher/start", requireLauncherAuthorization, (_request, response) => response.status(202).json(systemOrchestrator.startSystem()));
-    app.post("/api/launcher/stop", requireLauncherAuthorization, (_request, response) => response.status(202).json(systemOrchestrator.stopSystem()));
-    app.post("/api/launcher/restart-failed", requireLauncherAuthorization, (_request, response) => response.status(202).json(systemOrchestrator.restartFailed()));
+    app.post("/api/launcher/start", requireLauncherAuthorization, (_request, response) => (
+      process.env.DEPLOYMENT_MODE === "cloud" ? response.status(409).json({ error: "edge_runtime_is_local" }) : response.status(202).json(systemOrchestrator.startSystem())
+    ));
+    app.post("/api/launcher/stop", requireLauncherAuthorization, (_request, response) => (
+      process.env.DEPLOYMENT_MODE === "cloud" ? response.status(409).json({ error: "edge_runtime_is_local" }) : response.status(202).json(systemOrchestrator.stopSystem())
+    ));
+    app.post("/api/launcher/restart-failed", requireLauncherAuthorization, (_request, response) => (
+      process.env.DEPLOYMENT_MODE === "cloud" ? response.status(409).json({ error: "edge_runtime_is_local" }) : response.status(202).json(systemOrchestrator.restartFailed())
+    ));
   }
 
   const evidenceDir = path.resolve(configuredEvidenceDir ?? path.resolve(__dirname, "../../logs/evidence"));

@@ -48,6 +48,7 @@ class LauncherOrchestrator {
     this.fetch = fetchImpl;
     this.piAgentToken = piAgentToken;
     this.controlToken = controlToken;
+    this.cloudDeployment = process.env.DEPLOYMENT_MODE === "cloud";
     this.repositoryHealth = repositoryHealth;
     this.latestTelemetry = latestTelemetry;
     this.latestDetection = latestDetection;
@@ -137,6 +138,26 @@ class LauncherOrchestrator {
   async waitForIdle() { if (this.actionPromise) await this.actionPromise; }
 
   async status() {
+    if (this.cloudDeployment) {
+      this.setService("backend", "running", "Cloud API is serving", false);
+      this.setService("dashboard", "running", "Dashboard is hosted as a separate Railway service", false);
+      try {
+        await this.repositoryHealth();
+        this.setService("database", "running", "PostgreSQL/PostGIS health query passed", false);
+      } catch (error) {
+        this.setService("database", "failed", `Database health failed: ${error.message}`, false);
+      }
+      this.setService("raspberry_pi", "waiting", "Edge runtime is local; no Pi agent is attached to this cloud service", false);
+      this.setService("camera", "waiting", "Camera remains on the local Pi or ground station", false);
+      this.setService("ai_detector", "waiting", "Detector remains on the local Pi or ground station", false);
+      this.setService("evidence_pipeline", "waiting", "Evidence uploads require an explicitly configured edge-to-cloud connection", false);
+      this.setService("px4", "waiting", "PX4 SITL runs on the local ground station, not Railway", false);
+      this.setService("vehicle", "waiting", "No MAVLink vehicle is attached to the cloud service", false);
+      this.setService("telemetry", "waiting", "Telemetry arrives only after a ground-station worker is connected", false);
+      this.setService("mission_worker", "stopped", "Cloud stores mission drafts; flight execution stays on the local SITL ground station", false);
+      this.systemState = Object.values(this.services).some((service) => service.state === "failed") ? "failed" : "degraded";
+      return this.snapshot();
+    }
     await this._refreshControlPlaneHealth();
     if (this.systemState !== "stopped") await this._refreshRuntimeHealth();
     else await this._refreshExternalRuntimeObservations();

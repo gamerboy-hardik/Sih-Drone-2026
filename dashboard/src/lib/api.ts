@@ -1,4 +1,5 @@
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://127.0.0.1:3010/api';
+export const IS_CLOUD_DEPLOYMENT = process.env.NEXT_PUBLIC_DEPLOYMENT_MODE === 'cloud';
 
 export type VehicleSource = 'unavailable' | 'px4_sitl' | 'px4_hardware';
 

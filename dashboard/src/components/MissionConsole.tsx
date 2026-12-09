@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cancelMission, createMission, executeMission, fetchMissions, updateMission,
-  fetchTelemetry, type MissionInput, type MissionRecord, type VehicleTelemetryRecord,
+  fetchTelemetry, IS_CLOUD_DEPLOYMENT, type MissionInput, type MissionRecord, type VehicleTelemetryRecord,
 } from '../lib/api';
 import styles from '../app/missions/missions.module.css';
 
@@ -169,7 +169,7 @@ export default function MissionConsole({
           <div><span>02 / EXECUTE</span><h3>Mission queue</h3></div>
           <span className={active ? styles.queueLive : styles.queueIdle}>{active ? 'Command active' : 'Queue idle'}</span>
         </div>
-        {!sitlEnabled && <div className={styles.safetyLock}><strong>Execution disabled</strong><span>Backend must explicitly set MISSION_EXECUTION_ENVIRONMENT=px4_sitl.</span></div>}
+        {!sitlEnabled && <div className={styles.safetyLock}><strong>Execution disabled</strong><span>{IS_CLOUD_DEPLOYMENT ? 'This cloud deployment can save and review mission drafts. Connect a local PX4 SITL ground station for simulation execution.' : 'The backend must report a live PX4 SITL mission worker before this mission can execute.'}</span></div>}
         {message && <div className={styles.message} role="status" aria-live="polite">{message}</div>}
         <div className={styles.missionList}>
           {missions.length === 0 ? <div className={styles.empty}>No missions yet. Build a three-point route to begin.</div> : missions.map((mission) => {
