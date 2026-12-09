@@ -1,6 +1,7 @@
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
+const { timingSafeEqual } = require("node:crypto");
 const multer = require("multer");
 const { validateDetection, validateTelemetry } = require("./validation");
 const { isMissionId, validateMission, validateMissionStatus } = require("./mission-validation");
@@ -21,13 +22,26 @@ function createApp({
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
-    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Origin", process.env.CORS_ORIGIN ?? "*");
+    res.header("Vary", "Origin");
     res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Evidence-SHA256");
     res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS");
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
   app.use(express.json({ limit: "1mb" }));
+  const requireIngestAuthorization = (request, response, next) => {
+    const expectedValue = (process.env.BACKEND_INGEST_TOKEN ?? "").trim();
+    if (expectedValue.length === 0) {
+      if (process.env.NODE_ENV !== "production") return next();
+      return response.status(503).json({ error: "ingest_auth_not_configured" });
+    }
+    const expected = Buffer.from(expectedValue);
+    const suppliedValue = request.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+    const supplied = Buffer.from(suppliedValue);
+    if (expected.length === supplied.length && timingSafeEqual(expected, supplied)) return next();
+    return response.status(401).json({ error: "ingest_authorization_required" });
+  };
   const executionEnvironment = () => systemOrchestrator?.executionEnvironment?.() ?? missionExecutionEnvironment;
   app.get("/api/health", async (_request, response, next) => {
     try {
@@ -74,6 +88,7 @@ function createApp({
   const evidenceDir = path.resolve(configuredEvidenceDir ?? path.resolve(__dirname, "../../logs/evidence"));
   app.put(
     "/api/evidence/:filename",
+    requireIngestAuthorization,
     ...createEvidenceUpload({ evidenceDir, maxBytes: maxEvidenceBytes }),
   );
   app.get("/api/evidence/:filename", (request, response, next) => {
@@ -92,7 +107,7 @@ function createApp({
     }
   });
 
-  app.post("/api/detections", async (request, response, next) => {
+  app.post("/api/detections", requireIngestAuthorization, async (request, response, next) => {
     const result = validateDetection(request.body);
     if (!result.success) return response.status(400).json({ error: "validation_failed", details: result.errors });
     try {
@@ -188,7 +203,7 @@ function createApp({
     const limit = Number.isInteger(parsed) ? Math.min(Math.max(parsed, 1), 500) : 100;
     try { response.json({ telemetry: await detectionRepository.listTelemetry(limit) }); } catch (error) { next(error); }
   });
-  app.post("/api/telemetry", async (request, response, next) => {
+  app.post("/api/telemetry", requireIngestAuthorization, async (request, response, next) => {
     const result = validateTelemetry(request.body);
     if (!result.success) return response.status(400).json({ error: "validation_failed", details: result.errors });
     try {

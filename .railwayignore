@@ -1,0 +1,16 @@
+.git/
+.venv/
+.venv-sitl/
+**/node_modules/
+**/.next/
+**/.next-recovered/
+models/*.onnx
+logs/evidence/**
+logs/launcher/**
+logs/local-run/**
+logs/*.jsonl
+logs/*.sqlite3*
+config/launcher-secrets.env
+.env
+.env.*
+!.env.example

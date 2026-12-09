@@ -31,6 +31,8 @@ models/*.onnx
 .env.*
 !.env.example
 config/launcher-secrets.env
+config/railway-deploy-secrets.env
+.railway/
 
 # Editors / OS
 .DS_Store
